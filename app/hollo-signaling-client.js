@@ -10,6 +10,7 @@ const STORAGE_KEY="hollo_333_direct_connect_v1";
 const CONFIG=Object.freeze({
   endpoint:String(window.HOLLO_SIGNALING_CONFIG?.endpoint||"").trim(),
   enabled:Boolean(window.HOLLO_SIGNALING_CONFIG?.enabled),
+  token:String(window.HOLLO_SIGNALING_CONFIG?.token||"").trim(),
   reconnectMs:Math.max(1500,Number(window.HOLLO_SIGNALING_CONFIG?.reconnectMs)||4000)
 });
 
@@ -60,7 +61,7 @@ function send(message){
 function register(){
   const p=profile();
   if(!is333(p.number))return;
-  send({type:"register",identity:p});
+  send({type:"register",identity:p,token:CONFIG.token});
 }
 function scheduleReconnect(){
   clearTimeout(reconnectTimer);
