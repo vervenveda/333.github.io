@@ -1551,14 +1551,8 @@ body.kansee-focus-mode #stagePanel .call-controls{flex-shrink:0}
   <div class="modal-backdrop" id="settingsModalBackdrop" aria-hidden="true">
     <section class="modal" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle" tabindex="-1">
       <h2 id="settingsModalTitle">Network settings</h2>
-      <p class="lead">These fields describe the future service endpoints. This standalone edition does not transmit credentials or automatically connect to them.</p>
-      <form id="settingsForm">
-        <div class="field"><label for="signalingUrlInput">Signaling WebSocket URL</label><input id="signalingUrlInput" type="url" placeholder="Private signaling service endpoint"></div>
-        <div class="field"><label for="turnUrlInput">TURN service URL</label><input id="turnUrlInput" type="text" placeholder="Private TURN relay endpoint"></div>
-        <div class="field"><label for="mediaUrlInput">Group media/SFU URL</label><input id="mediaUrlInput" type="url" placeholder="Private media service endpoint"></div>
-        <div class="note">Do not place TURN passwords, API keys, or administrator secrets in a public HTML file. Production credentials must be issued securely by the backend.</div>
-        <div class="modal-actions"><button class="danger-btn" id="resetWorkspaceBtn" type="button">Reset Local Workspace</button><button class="quiet-btn" id="cancelSettingsBtn" type="button">Cancel</button><button class="primary-btn" type="submit">Save Configuration</button></div>
-      </form>
+      <p class="lead">Connected meeting services are not configured in this public build. Private service endpoints and credentials are managed outside the public repository.</p>
+      <div class="modal-actions"><button class="danger-btn" id="resetWorkspaceBtn" type="button">Reset Local Workspace</button><button class="quiet-btn" id="cancelSettingsBtn" type="button">Close</button></div>
     </section>
   </div>
 
@@ -1605,23 +1599,14 @@ body.kansee-focus-mode #stagePanel .call-controls{flex-shrink:0}
       ----------------------------------
       The public build remains local-first. Production persistence should add:
       - shared 333 authentication and verified member identity
-      - permanent room records and signed invitation links
-      - encrypted database storage with room-level permissions
-      - WebSocket signaling for live invitations and room state
-      - an SFU/media server for scalable group video
-      - TURN/STUN services for reliable WebRTC connectivity
-      - object storage for files and recordings
-      - transcript, minutes, agenda, polling, and task services
-      - moderation, audit, blocking, reporting, and rate limiting
-      - sync revisions and conflict handling across devices
+      Connected meeting services are intentionally described only at a product level
+      in this public repository. Private architecture, transport, storage, moderation,
+      and deployment details are maintained in restricted development records.
 
       Do not place credentials or secrets in this HTML file.
     */
     const KANSEE_SERVICE = Object.freeze({
       mode:'local',
-      apiBase:'',
-      websocketUrl:'',
-      mediaServerUrl:'',
       syncEnabled:false
     });
 
@@ -1957,7 +1942,7 @@ body.kansee-focus-mode #stagePanel .call-controls{flex-shrink:0}
         ? state.profile.name+' · '+state.profile.number
         : state.profile.name+' · no member number selected';
       if(adapter&&adapter.connected===true){
-        card.classList.add('connected');$('#networkStatusTitle').textContent='Adapter reports connected · unverified';$('#networkStatusText').textContent='A browser-side adapter reports connectivity, but this is not proof of authenticated member access, signaling, live conferencing or STOS service readiness.';
+        card.classList.add('connected');$('#networkStatusTitle').textContent='Adapter reports connected · unverified';$('#networkStatusText').textContent='A browser-side adapter reports connectivity, but this is not proof of authenticated member access, live conferencing or authenticated connected-service readiness.';
       }else{
         card.classList.remove('connected');$('#networkStatusTitle').textContent='Local meeting preview';$('#networkStatusText').textContent='Rooms, local media preview, chat, lobby demonstrations, invitations, shared links, and backups persist on this device. Real participants, cross-device synchronization, casting, and live delivery require connected KANSEE services.';
       }

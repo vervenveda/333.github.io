@@ -1426,9 +1426,8 @@ body{color:var(--ink);background:#f5f2ea}
           <h3 id="architectureTitle">An application is not yet a live mailbox.</h3>
           <p>
             The current build stores application records, requested addresses, drafts, and demonstration messages locally.
-            Real approval requires authenticated review, address availability checks, domain authority, mailbox provisioning,
-            inbound routing, SMTP submission, encrypted storage, spam and abuse controls, SPF, DKIM, DMARC, recovery,
-            quotas, audit logs, and administrator permissions.
+            Connected mailbox delivery, approval, and account services are not configured in this public build.
+            Private service architecture and deployment details are maintained outside this repository.
           </p>
         </div>
         <div class="status-grid">
@@ -1480,8 +1479,6 @@ body{color:var(--ink);background:#f5f2ea}
 
       const EVEN_MAIL_BACKEND = Object.freeze({
         mode: "local",
-        apiBase: "",
-        websocketUrl: "",
         mailDomain: MAIL_DOMAIN,
         syncEnabled: false,
         approvalEnabled: false,
@@ -2939,7 +2936,7 @@ body{color:var(--ink);background:#f5f2ea}
               <div><strong>Review</strong><span>Future authenticated approval · not connected</span></div>
               <div><strong>Mailbox</strong><span>No live provisioning · SMTP unavailable</span></div>
               <div><strong>Delivery</strong><span>Sent Local only · no external delivery</span></div>
-              <div><strong>STOS</strong><span>Dedicated terminal planned · slot unassigned</span></div>
+              <div><strong>Network</strong><span>Connected delivery services not configured</span></div>
               <div><strong>Storage</strong><span>${esc((bytes / 1024).toFixed(1))} KB</span></div>
               <div><strong>Applications</strong><span>${state.applications.length}</span></div>
               <div><strong>Messages</strong><span>${state.messages.length}</span></div>
