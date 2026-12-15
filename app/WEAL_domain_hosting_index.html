@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light">
-<meta name="description" content="WEAL — sovereign hosting release preparation for SIte, Bunya and STOS Terminal 33.">
+<meta name="description" content="WEAL — local website release preparation for SIte and Bunya.">
 <meta name="robots" content="noindex,nofollow">
 <title>WEAL · Sovereign Hosting & Release Studio</title>
 <style>
@@ -24,8 +24,8 @@ label{display:block;font-size:16px;margin:12px 0 6px}input,select,textarea{width
 </header>
 <main>
  <section class="hero" aria-labelledby="wealTitle">
-  <div><div class="eyebrow">Sovereign Hosting · Publishing & Recovery</div><h1 id="wealTitle">WEAL Hosting Studio</h1><p>Prepare website releases, review integrity, and connect SIte and Bunya to the proposed STOS Terminal 33 hosting contract. Every production authority remains closed until commissioning.</p></div>
-  <div class="state"><span>Terminal 33 · Target</span><strong id="terminalStatus">UNCOMMISSIONED</strong><span>No live service attached</span></div>
+  <div><div class="eyebrow">Hosting · Publishing & Recovery</div><h1 id="wealTitle">WEAL Hosting Studio</h1><p>Prepare website releases, review integrity, and coordinate local handoff between SIte and Bunya. Live publishing services are not configured in this public build.</p></div>
+  <div class="state"><span>Publishing</span><strong id="terminalStatus">LOCAL PREVIEW</strong><span>No live service attached</span></div>
  </section>
  <div class="section-title"><h2>Build, Verify, Then Publish</h2><p>WEAL prepares an auditable release envelope. It does not invent a hosting connection, collect administrator credentials or publish without a commissioned STOS service and authorization.</p></div>
  <section class="grid">
@@ -40,17 +40,16 @@ label{display:block;font-size:16px;margin:12px 0 6px}input,select,textarea{width
    <div id="inspectionNote" class="notice" role="status" aria-live="polite">No file selected. Release preparation is available offline; no upload occurs.</div>
   </article>
   <article class="card" aria-labelledby="serviceTitle">
-   <h2 id="serviceTitle">Terminal 33 Service Contract</h2>
-   <p>Dedicated future service-hosting slot for WEAL and the 333 Network. This is a declaration of intent, not a registry binding or a listening port.</p>
+   <h2 id="serviceTitle">Publishing Status</h2>
+   <p>This public studio prepares local release packages only. Private hosting architecture, service bindings, and deployment controls are maintained outside this repository.</p>
    <div class="strip">
-    <div class="fact"><span>Slot</span><strong>T33</strong></div>
-    <div class="fact"><span>Function</span><strong>Static hosting</strong></div>
-    <div class="fact"><span>Authority</span><strong>Fail closed</strong></div>
+    <div class="fact"><span>Mode</span><strong>Local</strong></div>
+    <div class="fact"><span>Function</span><strong>Release preparation</strong></div>
+    <div class="fact"><span>Publishing</span><strong>Not connected</strong></div>
    </div>
-   <div class="notice">T01 Secure Server, T02 STOS Working and T03 Academy Account Cloud remain outside this application’s scope. No ABBY authorization, network exposure or persistent account service is asserted here.</div>
    <div class="actions"><a class="button-link" href="./SIte_builder_index.html">Open SIte Builder</a><a class="button-link secondary" href="./Bunya_digital_infrastructure_index.html">Open Bunya Planner</a></div>
    <h3 style="margin-top:21px">Connected workflow</h3>
-   <p class="subtle">SIte exports a static HTML build → WEAL verifies and packages it → Bunya records deployment planning → an authorized STOS T33 publisher can eventually stage and activate a signed release.</p>
+   <p class="subtle">SIte exports a static HTML build → WEAL verifies and packages it → Bunya records deployment planning. Live publishing remains outside this public build.</p>
   </article>
   <article class="card full" aria-labelledby="integrityTitle">
    <h2 id="integrityTitle">Release Integrity & Approval</h2>
@@ -61,14 +60,14 @@ label{display:block;font-size:16px;margin:12px 0 6px}input,select,textarea{width
    </div>
    <p class="subtle" style="margin-top:15px">The locally generated SHA-256 identifies the selected bytes. WEAL does not treat client-side hashes, form choices, local identity, or downloaded manifests as server-approved signatures.</p>
    <div class="checkbox-row"><input type="checkbox" id="sourceReview"><label for="sourceReview">I reviewed this file for secrets, private student information, unintended external scripts and unsafe URLs.</label></div>
-   <div class="checkbox-row"><input type="checkbox" id="ownerReview"><label for="ownerReview">This is my authorized public-content preview; it does not include privileged STOS configuration.</label></div>
-   <div class="actions"><button id="exportManifest" type="button" disabled>Export Release Manifest</button><button id="exportContract" type="button" class="secondary">Export T33 Contract</button></div>
+   <div class="checkbox-row"><input type="checkbox" id="ownerReview"><label for="ownerReview">This is my authorized public-content preview; it does not include private infrastructure configuration.</label></div>
+   <div class="actions"><button id="exportManifest" type="button" disabled>Export Release Manifest</button><button id="exportContract" type="button" class="secondary">Export Release Draft</button></div>
    <div id="releaseNotice" class="notice" role="status" aria-live="polite">Files are not uploaded or published. Both review checks are required to export a draft release envelope.</div>
    <div class="table-wrap"><table><thead><tr><th scope="col">Release property</th><th scope="col">Value</th></tr></thead><tbody>
     <tr><td>Service</td><td>WEAL static-site hosting</td></tr>
-    <tr><td>Proposed terminal</td><td>T33</td></tr>
+    
     <tr><td>Publisher endpoint</td><td>Not configured</td></tr>
-    <tr><td>Authentication</td><td>Requires future STOS authority</td></tr>
+    <tr><td>Authentication</td><td>Not configured in public build</td></tr>
     <tr><td>Activation / rollback</td><td>Not available until commissioned</td></tr>
    </tbody></table></div>
   </article>
@@ -123,7 +122,7 @@ function exportRelease(){
  projectName:$("projectName").value.trim().slice(0,100),sourceKind:$("sourceKind").value,
  content:{fileName:selected.name,byteLength:selected.size,sha256:selected.sha256,externalScriptTags:selected.externalScriptTags,reviewWarnings:selected.warnings},
  inspection:{localOnly:true,completedAt:selected.checkedAt,sourceReviewed:true,ownerReviewed:true},
- activation:{allowed:false,mode:"FAIL_CLOSED",commissioned:false,endpoint:null,signingAuthority:null},terminalContract:terminalContract()};
+ activation:{allowed:false,mode:"FAIL_CLOSED",commissioned:false,endpoint:null,signingAuthority:null},serviceContract:terminalContract()};
  download("weal-"+safeName(doc.projectName)+"-release-draft.json",JSON.stringify(doc,null,2)+"\n");
  $("releaseState").textContent="EXPORTED DRAFT";status("Draft release manifest downloaded. This has not uploaded or activated the file.");
 }
