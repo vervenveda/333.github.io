@@ -1522,6 +1522,17 @@ function handleDial(){
     if(route.type==='service'){ showToast('You are already inside '+route.label+'.'); return; }
     if(route.type==='link'){ window.location.href=route.href; return; }
   }
+  if(number&&isInternal333Number(number)&&window.HOLLOSignaling?.available?.()){
+    window.HOLLOSignaling.dial(number).then(result=>{
+      if(result?.ok){
+        $('#dialInput').value='';
+        showToast('Calling '+formatNumber(number)+' through the 333 Network.');
+      }else{
+        showToast(result?.reason==='self'?'You cannot call your own 333 number.':'HOLLO could not start the network call.');
+      }
+    });
+    return;
+  }
   if(number&&isSupportedMemberNumber(number)){
     openContactEditor(null,{number:formatNumber(number)});
     showToast(isInternal333Number(number)?'This 333 number is not in your contacts yet.':'This phone number is not in your contacts yet.');
@@ -2134,6 +2145,7 @@ function init(){
   })();
 </script>
 <script src="./hollo-live-call-pilot.js?v=0.1.0"></script>
+<script src="./hollo-signaling-client.js?v=0.1.0"></script>
 <!-- HOLLO family integration: mount ticker pair before the shared header.
      Preserve the independent HOLLO entrance, local navigation and official toolbar. -->
 <script src="https://vervenveda.com/assets/vnv-333-ticker.js"></script>

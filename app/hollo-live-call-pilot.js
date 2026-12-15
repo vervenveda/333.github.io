@@ -285,6 +285,19 @@ function init(){
   installUi();
   window.addEventListener("pagehide",cleanupPeer);
 }
-window.HOLLOLiveCallPilot=Object.freeze({version:VERSION,open:openModal,end:cleanupPeer});
+async function createOfferCode(){ await createOffer(); return $("#holloPilotCode")?.value.trim()||""; }
+async function acceptOfferCode(code){ const area=$("#holloPilotCode"); if(!area)throw new Error("HOLLO live-call UI is unavailable."); area.value=String(code||"").trim(); await acceptOffer(); return area.value.trim(); }
+async function applyAnswerCode(code){ const area=$("#holloPilotCode"); if(!area)throw new Error("HOLLO live-call UI is unavailable."); area.value=String(code||"").trim(); await applyAnswer(); return true; }
+function openWithCode(code){ const area=$("#holloPilotCode"); if(area)area.value=String(code||"").trim(); openModal(); }
+
+window.HOLLOLiveCallPilot=Object.freeze({
+  version:VERSION,
+  open:openModal,
+  openWithCode,
+  end:cleanupPeer,
+  createOfferCode,
+  acceptOfferCode,
+  applyAnswerCode
+});
 if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init,{once:true});else init();
 })();
