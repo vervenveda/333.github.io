@@ -101,3 +101,18 @@ service-account*.json
 
 # Do not ignore source placeholders
 !.gitkeep
+
+
+# 333 Network public/private architecture boundary
+# Restricted implementation and commissioning material belongs only in the
+# private development repository and must never be staged in this public repo.
+sovereign-terminal/
+**/sovereign-terminal/
+**/*MAC_TERMINAL_COMMISSIONING*
+**/*FORENSIC_AUDIT_AND_ARCHITECTURE*
+**/*bootstrap-keychain*
+**/*approved-clients.json
+**/*333-sovereign-terminal-preflight*
+Private_Development_Documentation/
+private-development/
+commissioning/
