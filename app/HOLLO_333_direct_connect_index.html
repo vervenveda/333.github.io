@@ -1180,7 +1180,8 @@ function renderConversation(){
       invites.slice().reverse().forEach(inv=>{
         const c=state.contacts.find(x=>x.id===inv.contactId);
         const item=document.createElement('div'); item.className='invite-item';
-        const strong=document.createElement('strong'); strong.textContent=(c?c.name:'Unknown contact')+' · '+(inv.mode==='video'?'Video':'Voice');
+        const inviteName=c?.name||inv.callerName||formatNumber(inv.callerNumber)||'Unknown caller';
+        const strong=document.createElement('strong'); strong.textContent=inviteName+' · '+(inv.mode==='video'?'Video':'Voice');
         const span=document.createElement('span'); span.textContent=friendlyTime(inv.ts)+' · '+String(inv.status||'pending');
         item.append(strong,span);
         const actions=document.createElement('div'); actions.className='invite-actions';
@@ -1316,21 +1317,84 @@ function addDemoInvite(){
 
     function openIncomingInvite(id){
       const inv=state.invites.incoming.find(x=>x.id===id); if(!inv||inv.status!=='pending') return;
-      const c=state.contacts.find(x=>x.id===inv.contactId)||getActiveContact();
+      const c=state.contacts.find(x=>x.id===inv.contactId)||null;
+      const callerName=c?.name||inv.callerName||formatNumber(inv.callerNumber)||'Unknown caller';
+      const callerNumber=c?.number||inv.callerNumber||'';
       currentIncomingInviteId=id;
-      $('#inviteAvatar').textContent=initials(c.name);
-      $('#inviteCallerName').textContent=c.name;
-      $('#inviteCallerMeta').textContent=formatNumber(c.number)+' · '+(inv.mode==='video'?'Video':'Voice')+' invitation'+(inv.demo?' · demo':'');
+      $('#inviteAvatar').textContent=initials(callerName);
+      $('#inviteCallerName').textContent=callerName;
+      $('#inviteCallerMeta').textContent=(formatNumber(callerNumber)||'333 Network')+' · '+(inv.mode==='video'?'Video':'Voice')+' invitation'+(inv.demo?' · demo':'');
       openModal($('#inviteModal'));
     }
-function declineInvite(id=currentIncomingInviteId){
+async function declineInvite(id=currentIncomingInviteId){
   const inv=state.invites.incoming.find(x=>x.id===id); if(!inv) return;
+  if(inv.networkCallId&&window.HOLLOConnection?.available?.()){
+    const result=await window.HOLLOConnection.decline(inv.networkCallId);
+    if(!result?.ok){showToast('The network call could not be declined.');return;}
+  }
   inv.status='declined';
-  logActivity('declined-call',inv.contactId,inv.mode);
+  logActivity('declined-call',inv.contactId||null,inv.mode);
   currentIncomingInviteId=null;
   saveState(); renderInvites(); closeModal();
   showToast('Invitation declined.');
 }
+function handleNetworkCallEvent(event){
+  const detail=event?.detail&&typeof event.detail==='object'?event.detail:{};
+  const type=String(detail.type||'');
+  if(type==='incoming-call'){
+    const from=normalizeNumber(detail.from);
+    const callId=String(detail.callId||'').slice(0,160);
+    if(!isInternal333Number(from)||!callId)return;
+    if(state.invites.incoming.some(inv=>inv.networkCallId===callId))return;
+    const contact=state.contacts.find(item=>normalizeNumber(item.number)===from)||null;
+    const invite={
+      id:uid('invite'),
+      contactId:contact?.id||null,
+      callerName:contact?.name||formatNumber(from),
+      callerNumber:from,
+      mode:detail.mode==='video'?'video':'voice',
+      ts:Date.now(),
+      status:'pending',
+      networkCallId:callId,
+      network:true
+    };
+    state.invites.incoming.push(invite);
+    state.invites.incoming=state.invites.incoming.slice(-100);
+    state.settings.inviteTab='incoming';
+    saveState(); renderInvites(); activateMobileView('call'); openIncomingInvite(invite.id);
+    showToast('Incoming '+invite.mode+' call from '+formatNumber(from)+'.');
+    return;
+  }
+  const callId=String(detail.callId||'');
+  if(!callId)return;
+  const incoming=state.invites.incoming.find(inv=>inv.networkCallId===callId);
+  const outgoing=state.invites.outgoing.find(inv=>inv.networkCallId===callId);
+  if(type==='call-answered'){
+    if(outgoing)outgoing.status='active';
+    $('#stageBadge').textContent='Connected';
+    $('#remoteStatus').textContent='The 333 call was answered.';
+    saveState(); renderInvites(); showToast('Call answered.');
+  }else if(type==='call-declined'){
+    if(outgoing)outgoing.status='declined';
+    $('#stageBadge').textContent='Declined';
+    $('#remoteStatus').textContent='The recipient declined the call.';
+    saveState(); renderInvites(); showToast('Call declined.');
+  }else if(type==='call-ended'){
+    if(incoming)incoming.status='ended';
+    if(outgoing)outgoing.status='ended';
+    $('#stageBadge').textContent='Ended';
+    $('#remoteStatus').textContent='The 333 call ended.';
+    saveState(); renderInvites();
+    if(currentCall?.networkCallId===callId)stopMedia(false);
+    showToast('Call ended.');
+  }else if(type==='call-active'){
+    if(incoming)incoming.status='active';
+    $('#stageBadge').textContent='Connected';
+    $('#remoteStatus').textContent='Connected through the 333 Network.';
+    saveState(); renderInvites();
+  }
+}
+
 function acceptInvite(){
   const inv=state.invites.incoming.find(x=>x.id===currentIncomingInviteId); if(!inv||inv.status!=='pending') return;
   closeModal();
@@ -1344,8 +1408,11 @@ async function startMediaPreview(options={video:true,audio:true},context='previe
     return false;
   }
   const previous=currentCall?{...currentCall}:null;
-  const targetContactId=contactId||previous?.contactId||getActiveContact()?.id;
-  const targetContact=state.contacts.find(contact=>contact.id===targetContactId)||getActiveContact();
+  const inviteRecord=inviteId?state.invites.incoming.find(item=>item.id===inviteId):null;
+  const targetContactId=contactId||previous?.contactId||getActiveContact()?.id||null;
+  const targetContact=state.contacts.find(contact=>contact.id===targetContactId)
+    ||(inviteRecord?{id:null,name:inviteRecord.callerName||formatNumber(inviteRecord.callerNumber)||'333 caller',number:inviteRecord.callerNumber||''}:getActiveContact());
+  if(!targetContact){showToast('No caller or contact is available for this preview.');return false;}
   await stopMedia(false);
   const requestRevision=++mediaRequestRevision;
   if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
@@ -1366,7 +1433,7 @@ async function startMediaPreview(options={video:true,audio:true},context='previe
     const video=$('#localVideo'); video.srcObject=localStream; video.classList.toggle('hidden',!options.video);
     await video.play().catch(()=>{});
     if(requestRevision!==mediaRequestRevision) return false;
-    currentCall={contactId:targetContact.id,context,mode:options.video?'video':'voice',inviteId:inviteId||null};
+    currentCall={contactId:targetContact.id||null,displayName:targetContact.name||'333 caller',context,mode:options.video?'video':'voice',inviteId:inviteId||null,networkCallId:inviteRecord?.networkCallId||previous?.networkCallId||null};
     callStartedAt=Date.now();
     $('#remoteAvatar').textContent=initials(targetContact.name);
     $('#remoteName').textContent=targetContact.name;
@@ -1425,10 +1492,11 @@ async function startMediaPreview(options={video:true,audio:true},context='previe
     function updateCallStatus(){
       if(!currentCall||!callStartedAt) return;
       const c=state.contacts.find(x=>x.id===currentCall.contactId)||getActiveContact();
+      const displayName=currentCall.displayName||c?.name||'333 caller';
       const elapsed=friendlyDuration(Date.now()-callStartedAt);
       const box=$('#callStatus'); box.innerHTML='';
       const strong=document.createElement('strong'); strong.textContent='Local '+currentCall.mode+' preview · '+elapsed;
-      const text=document.createTextNode(' Previewing your media for '+c.name+'. No remote stream or recording is active.');
+      const text=document.createTextNode(' Previewing your media for '+displayName+'.');
       box.append(strong,text);
     }
 async function stopMedia(log=true){
@@ -2073,10 +2141,19 @@ function wireEvents(){
   $('#joinPreviewBtn').addEventListener('click',async()=>{
     const audio=$('#prejoinMic').value==='on'; const video=$('#prejoinCamera').value==='on';
     const invite=currentIncomingInviteId ? state.invites.incoming.find(item=>item.id===currentIncomingInviteId) : null;
-    const inviteId=invite?.id||null; const contactId=invite?.contactId||getActiveContact()?.id;
+    const inviteId=invite?.id||null; const contactId=invite?.contactId||getActiveContact()?.id||null;
+    if(invite?.networkCallId&&window.HOLLOConnection?.available?.()){
+      const answer=await window.HOLLOConnection.answer(invite.networkCallId);
+      if(!answer?.ok){showToast('The 333 call could not be answered.');return;}
+      invite.status='active'; saveState(); renderInvites();
+    }
     closeModal(); await startMediaPreview({audio,video},invite?'accepted-invite':'manual-preview',contactId,inviteId);
   });
-  $('#micBtn').addEventListener('click',toggleMic); $('#cameraBtn').addEventListener('click',toggleCamera); $('#screenBtn').addEventListener('click',toggleScreenShare); $('#endCallBtn').addEventListener('click',()=>stopMedia(true));
+  $('#micBtn').addEventListener('click',toggleMic); $('#cameraBtn').addEventListener('click',toggleCamera); $('#screenBtn').addEventListener('click',toggleScreenShare); $('#endCallBtn').addEventListener('click',async()=>{
+    const networkCallId=currentCall?.networkCallId||null;
+    if(networkCallId&&window.HOLLOConnection?.available?.())await window.HOLLOConnection.hangup(networkCallId);
+    await stopMedia(true);
+  });
   $('#cameraSelect').addEventListener('change',()=>{ if(localStream&&currentCall){ const snapshot={...currentCall}; startMediaPreview({audio:localStream.getAudioTracks().length>0,video:localStream.getVideoTracks().length>0},snapshot.context,snapshot.contactId,snapshot.inviteId); } });
   $('#micSelect').addEventListener('change',()=>{ if(localStream&&currentCall){ const snapshot={...currentCall}; startMediaPreview({audio:localStream.getAudioTracks().length>0,video:localStream.getVideoTracks().length>0},snapshot.context,snapshot.contactId,snapshot.inviteId); } });
   $('#profileBtn').addEventListener('click',openProfile); $('#emailApplicationBtn').addEventListener('click',openEmailApplication); $('#profileEmailApplicationBtn').addEventListener('click',saveProfileAndOpenEmail);
@@ -2101,7 +2178,8 @@ function wireEvents(){
     if(event.key==='ArrowRight') next=(index+1)%buttons.length; if(event.key==='ArrowLeft') next=(index-1+buttons.length)%buttons.length; if(event.key==='Home') next=0; if(event.key==='End') next=buttons.length-1;
     buttons[next].focus(); activateMobileView(buttons[next].dataset.mobileView);
   }));
-  window.addEventListener('storage',event=>{
+  window.addEventListener('hollo:network-event',handleNetworkCallEvent);
+    window.addEventListener('storage',event=>{
     if(event.key!==STORAGE_KEY)return;
     if(event.newValue){
       try{
@@ -2141,7 +2219,8 @@ function init(){
     init();
   })();
 </script>
-<script src="./hollo-live-call-pilot.js?v=0.1.0"></script>\n<script src="./hollo-network-adapter.js?v=0.1.0"></script>
+<script src="./hollo-live-call-pilot.js?v=0.1.0"></script>
+<script src="./hollo-network-adapter.js?v=0.1.0"></script>
 <!-- HOLLO family integration: mount ticker pair before the shared header.
      Preserve the independent HOLLO entrance, local navigation and official toolbar. -->
 <script src="https://vervenveda.com/assets/vnv-333-ticker.js"></script>
