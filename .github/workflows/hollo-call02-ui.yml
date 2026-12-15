@@ -1,0 +1,27 @@
+name: HOLLO CALL02 Ringing UI
+
+on:
+  pull_request:
+    paths:
+      - 'app/HOLLO_333_direct_connect_index.html'
+      - 'app/hollo-network-adapter.js'
+      - 'tests/hollo-call02-ui.static.mjs'
+      - '.github/workflows/hollo-call02-ui.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ringing-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify HOLLO CALL02 public UI boundary
+        run: node tests/hollo-call02-ui.static.mjs
