@@ -394,7 +394,7 @@ footer{padding-bottom:170px}
 <div>
 <p class="backend-kicker">Persistence Architecture</p>
 <h2 id="backendReadinessTitle">Workspace Status</h2>
-<p>Local features are available on this device. Connected services remain separate and are not yet commissioned.</p>
+<p>Local features are available on this device. Connected services are not configured in this public build.</p>
 </div>
 <div aria-label="HOLLO persistence status" class="backend-status-grid">
 <div><strong>Local</strong><span>Browser Storage</span></div>
@@ -724,9 +724,6 @@ footer{padding-bottom:170px}
     */
     const HOLLO_BACKEND = Object.freeze({
       mode: 'local',
-      apiBase: '',
-      websocketUrl: '',
-      authProvider: '',
       syncEnabled: false
     });
 
