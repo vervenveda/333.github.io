@@ -1269,6 +1269,18 @@ function startOutgoingInvite(mode){
   const c=getActiveContact();
   if(!c) return;
   if(!c.trusted){ showToast('Mark this contact as trusted before creating a call invitation.'); return; }
+  if(isInternal333Number(c.number)&&window.HOLLOConnection?.available?.()){
+    window.HOLLOConnection.dial(c.number,mode).then(result=>{
+      if(result?.ok){
+        $('#stageBadge').textContent='Calling';
+        $('#remoteStatus').textContent='Connecting through the 333 Network.';
+        showToast((mode==='video'?'Video':'Voice')+' call started.');
+      }else{
+        showToast('The 333 Network connection is not available for this call.');
+      }
+    });
+    return;
+  }
   const invite={id:uid('invite'),contactId:c.id,mode,ts:Date.now(),status:'pending'};
   state.invites.outgoing.push(invite);
   state.invites.outgoing=state.invites.outgoing.slice(-100);
@@ -1506,6 +1518,17 @@ function handleDial(){
     if(route.type==='contact'){ selectContact(route.contactId); return; }
     if(route.type==='service'){ showToast('You are already inside '+route.label+'.'); return; }
     if(route.type==='link'){ window.location.href=route.href; return; }
+  }
+  if(number&&isInternal333Number(number)&&window.HOLLOConnection?.available?.()){
+    window.HOLLOConnection.dial(number,'voice').then(result=>{
+      if(result?.ok){
+        $('#dialInput').value='';
+        showToast('Calling '+formatNumber(number)+' through the 333 Network.');
+      }else{
+        showToast('The 333 Network connection is not available for this call.');
+      }
+    });
+    return;
   }
   if(number&&isSupportedMemberNumber(number)){
     openContactEditor(null,{number:formatNumber(number)});
@@ -2118,7 +2141,7 @@ function init(){
     init();
   })();
 </script>
-<script src="./hollo-live-call-pilot.js?v=0.1.0"></script>
+<script src="./hollo-live-call-pilot.js?v=0.1.0"></script>\n<script src="./hollo-network-adapter.js?v=0.1.0"></script>
 <!-- HOLLO family integration: mount ticker pair before the shared header.
      Preserve the independent HOLLO entrance, local navigation and official toolbar. -->
 <script src="https://vervenveda.com/assets/vnv-333-ticker.js"></script>
