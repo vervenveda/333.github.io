@@ -118,7 +118,7 @@ async function inspect(){
 }
 function exportRelease(){
  if(!selected||!$("sourceReview").checked||!$("ownerReview").checked)return;
- const doc={schema:"weal-static-release-envelope-v1",releaseStatus:"DRAFT_UNAUTHORIZED",terminalTarget:"T33",environment:$("targetEnv").value,
+ const doc={schema:"weal-static-release-envelope-v1",releaseStatus:"DRAFT_UNAUTHORIZED",environment:$("targetEnv").value,
  projectName:$("projectName").value.trim().slice(0,100),sourceKind:$("sourceKind").value,
  content:{fileName:selected.name,byteLength:selected.size,sha256:selected.sha256,externalScriptTags:selected.externalScriptTags,reviewWarnings:selected.warnings},
  inspection:{localOnly:true,completedAt:selected.checkedAt,sourceReviewed:true,ownerReviewed:true},
