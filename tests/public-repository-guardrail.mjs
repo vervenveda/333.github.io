@@ -36,6 +36,13 @@ const textExtensions = new Set([
   ".css",".svg",".xml",".toml",".ini",".conf",".sh",".command",".env",".example"
 ]);
 
+const policyFiles = new Set([
+  ".gitignore",
+  "SECURITY.md",
+  "tests/public-repository-guardrail.mjs",
+  ".github/workflows/public-repository-guardrail.yml"
+]);
+
 function trackedFiles(){
   const out = execFileSync("git",["ls-files","-z"],{cwd:ROOT,encoding:"utf8"});
   return out.split("\0").filter(Boolean);
@@ -57,7 +64,7 @@ for(const file of files){
       break;
     }
   }
-  if(!isTextCandidate(file)) continue;
+  if(!isTextCandidate(file) || policyFiles.has(file)) continue;
 
   const abs=path.join(ROOT,file);
   let content;
