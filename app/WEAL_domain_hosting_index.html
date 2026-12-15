@@ -27,7 +27,7 @@ label{display:block;font-size:16px;margin:12px 0 6px}input,select,textarea{width
   <div><div class="eyebrow">Hosting · Publishing & Recovery</div><h1 id="wealTitle">WEAL Hosting Studio</h1><p>Prepare website releases, review integrity, and coordinate local handoff between SIte and Bunya. Live publishing services are not configured in this public build.</p></div>
   <div class="state"><span>Publishing</span><strong id="terminalStatus">LOCAL PREVIEW</strong><span>No live service attached</span></div>
  </section>
- <div class="section-title"><h2>Build, Verify, Then Publish</h2><p>WEAL prepares an auditable release envelope. It does not invent a hosting connection, collect administrator credentials or publish without a commissioned STOS service and authorization.</p></div>
+ <div class="section-title"><h2>Build, Verify, Then Publish</h2><p>WEAL prepares a local release envelope. Live hosting connections and private deployment controls are not part of this public build.</p></div>
  <section class="grid">
   <article class="card" aria-labelledby="projectTitle">
    <h2 id="projectTitle">Release Builder</h2>
@@ -66,9 +66,9 @@ label{display:block;font-size:16px;margin:12px 0 6px}input,select,textarea{width
    <div class="table-wrap"><table><thead><tr><th scope="col">Release property</th><th scope="col">Value</th></tr></thead><tbody>
     <tr><td>Service</td><td>WEAL static-site hosting</td></tr>
     
-    <tr><td>Publisher endpoint</td><td>Not configured</td></tr>
+    <tr><td>Live publishing</td><td>Not configured</td></tr>
     <tr><td>Authentication</td><td>Not configured in public build</td></tr>
-    <tr><td>Activation / rollback</td><td>Not available until commissioned</td></tr>
+    <tr><td>Activation</td><td>Not available in public build</td></tr>
    </tbody></table></div>
   </article>
  </section>
@@ -88,8 +88,8 @@ function download(name,body){
  const blob=new Blob([body],{type:"application/json"});
  const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-function terminalContract(){
- return Object.freeze({schema:"weal-stos-terminal-contract-v1",terminal:"T33",service:"333-network-static-hosting",publisher:"WEAL",buildSource:"SIte",deploymentPlanner:"Bunya",mode:"UNCOMMISSIONED",readOnly:true,authoritative:false,listenPort:null,serviceUrl:null,accountAuthority:null,privilegedStorage:null,liveRouting:false,requires:["ABBY-sealed commissioning state","authorized publisher identity","verified staging TLS and host isolation","content integrity and access review","atomic immutable release and real rollback"],excludedTerminalSlots:["T01","T02","T03"]});
+function localReleaseContract(){
+ return Object.freeze({schema:"weal-local-release-v1",mode:"LOCAL_PREVIEW",publishing:false});
 }
 function reset(){
  selected=null;$("htmlFile").value="";$("hashShort").textContent="Pending";$("fileState").textContent="Not selected";$("releaseState").textContent="DRAFT";$("exportManifest").disabled=true;$("sourceReview").checked=false;$("ownerReview").checked=false;status("No build selected. No upload occurred.",false,"inspectionNote");status("The release remains a local draft.");
@@ -122,13 +122,13 @@ function exportRelease(){
  projectName:$("projectName").value.trim().slice(0,100),sourceKind:$("sourceKind").value,
  content:{fileName:selected.name,byteLength:selected.size,sha256:selected.sha256,externalScriptTags:selected.externalScriptTags,reviewWarnings:selected.warnings},
  inspection:{localOnly:true,completedAt:selected.checkedAt,sourceReviewed:true,ownerReviewed:true},
- activation:{allowed:false,mode:"FAIL_CLOSED",commissioned:false,endpoint:null,signingAuthority:null},serviceContract:terminalContract()};
+ activation:{allowed:false,mode:"LOCAL_PREVIEW"},serviceContract:localReleaseContract()};
  download("weal-"+safeName(doc.projectName)+"-release-draft.json",JSON.stringify(doc,null,2)+"\n");
  $("releaseState").textContent="EXPORTED DRAFT";status("Draft release manifest downloaded. This has not uploaded or activated the file.");
 }
 $("inspectButton").addEventListener("click",inspect);
 $("clearButton").addEventListener("click",reset);
-$("exportContract").addEventListener("click",()=>download("weal-terminal-33-contract.json",JSON.stringify(terminalContract(),null,2)+"\n"));
+$("exportContract").addEventListener("click",()=>download("weal-terminal-33-contract.json",JSON.stringify(localReleaseContract(),null,2)+"\n"));
 $("exportManifest").addEventListener("click",exportRelease);
 $("sourceReview").addEventListener("change",updateReady);$("ownerReview").addEventListener("change",updateReady);
 reset();
