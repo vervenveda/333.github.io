@@ -3815,10 +3815,8 @@ function styleToCss(style={}){
 }
 const BunyaPublishingService=Object.freeze({
   mode:"local",
-  apiBase:"",
   async publish(_payload){
-    if(this.mode!=="remote")return {ok:false,reason:"local-mode"};
-    throw new Error("Bunya publishing is not configured.");
+    return {ok:false,reason:"local-mode"};
   }
 });
 function openBunyaPublish(){
