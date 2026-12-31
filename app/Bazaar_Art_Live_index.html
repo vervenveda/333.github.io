@@ -1592,6 +1592,7 @@ button :is(strong,b),[role="button"] :is(strong,b),.vnv-live-dock :is(strong,b){
         <button type="button" class="icon-btn" id="topNotificationBtn" aria-label="Notifications">♢</button>
       </div>
     </header>
+    <p id="workspaceStorageWarning" role="alert" hidden style="margin:12px 18px;padding:12px;border:2px solid var(--danger);border-radius:7px;background:var(--panel);color:var(--text)"></p>
     <div class="view-root" id="viewRoot"></div>
   </main>
 
@@ -1640,21 +1641,40 @@ const formatTime=ts=>{const d=Math.max(0,now()-Number(ts||0)),s=Math.floor(d/100
 const formatDate=ts=>new Date(ts).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 const clamp=(n,a,b)=>Math.min(b,Math.max(a,n));
 
-const memoryStore=new Map();
+// Identity handoff reads are optional; the workspace itself never falls back
+// to volatile storage for a successful write.
 const storage={
-  get(k,f){try{const v=localStorage.getItem(k);return v?JSON.parse(v):f}catch{return memoryStore.has(k)?memoryStore.get(k):f}},
-  set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch{memoryStore.set(k,v);return false}},
-  remove(k){try{localStorage.removeItem(k)}catch{memoryStore.delete(k)}}
+  get(k,f){try{const v=localStorage.getItem(k);return v?JSON.parse(v):f}catch{return f}}
 };
 
 const MediaDB={
   db:null,
   open(){return new Promise((resolve,reject)=>{if(this.db)return resolve(this.db);if(!('indexedDB'in window))return reject(new Error('IndexedDB unavailable'));const req=indexedDB.open('bazaar_live_media_v1',1);req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains('media'))db.createObjectStore('media',{keyPath:'id'})};req.onsuccess=()=>{this.db=req.result;resolve(this.db)};req.onerror=()=>reject(req.error||new Error('Media database failed'))})},
-  async put(item){const db=await this.open();return new Promise((resolve,reject)=>{const tx=db.transaction('media','readwrite');tx.objectStore('media').put(item);tx.oncomplete=()=>resolve(item.id);tx.onerror=()=>reject(tx.error)})},
+  async put(item){
+    const db=await this.open();
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('media','readwrite'),store=tx.objectStore('media');
+      const existing=store.get(item.id);
+      existing.onsuccess=()=>{
+        const old=existing.result;
+        if(!old)store.add(item);
+        else if(old.dataUrl!==item.dataUrl||old.type!==item.type)tx.abort();
+      };
+      tx.oncomplete=()=>resolve(item.id);
+      tx.onabort=()=>reject(tx.error||new Error('Media write aborted or collided with existing media'));
+      tx.onerror=()=>reject(tx.error||new Error('Media write failed'));
+    });
+  },
   async get(id){if(!id)return null;try{const db=await this.open();return await new Promise((resolve,reject)=>{const req=db.transaction('media').objectStore('media').get(id);req.onsuccess=()=>resolve(req.result||null);req.onerror=()=>reject(req.error)})}catch{return null}},
-  async all(){try{const db=await this.open();return await new Promise((resolve,reject)=>{const req=db.transaction('media').objectStore('media').getAll();req.onsuccess=()=>resolve(req.result||[]);req.onerror=()=>reject(req.error)})}catch{return[]}},
-  async delete(id){try{const db=await this.open();return await new Promise((resolve,reject)=>{const tx=db.transaction('media','readwrite');tx.objectStore('media').delete(id);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)})}catch{}},
-  async clear(){try{const db=await this.open();return await new Promise((resolve,reject)=>{const tx=db.transaction('media','readwrite');tx.objectStore('media').clear();tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)})}catch{}}
+  async all(){
+    const db=await this.open();
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('media'),req=tx.objectStore('media').getAll();
+      tx.oncomplete=()=>resolve(req.result||[]);
+      tx.onabort=()=>reject(tx.error||new Error('Media inventory aborted'));
+      tx.onerror=()=>reject(tx.error||new Error('Media inventory failed'));
+    });
+  }
 };
 
 function seedState(){
@@ -1742,8 +1762,60 @@ const GUEST_PROFILE=Object.freeze({
   followers:[],following:[],createdAt:0,identitySource:'guest',numberKind:'none'
 });
 
-let state=normalizeState(storage.get(STATE_KEY,null));
-function persist(){state.version=APP_VERSION;storage.set(STATE_KEY,state)}
+let observedWorkspaceRaw, workspaceWriteBlocked=false, initialWorkspaceWarning="";
+let state;
+try{
+  observedWorkspaceRaw=localStorage.getItem(STATE_KEY);
+  const raw=observedWorkspaceRaw===null?null:JSON.parse(observedWorkspaceRaw);
+  if(observedWorkspaceRaw!==null&&(!raw||!Array.isArray(raw.users)||!Array.isArray(raw.posts)))throw new Error("Invalid saved workspace");
+  state=normalizeState(raw);
+}catch{
+  state=seedState();
+  workspaceWriteBlocked=true;
+  initialWorkspaceWarning="Saved workspace could not be read. Editing is paused; do not clear browser data.";
+}
+let committedWorkspace=JSON.stringify(state);
+
+class WorkspaceWriteError extends Error {}
+function showWorkspaceWarning(message){
+  const warning=$("#workspaceStorageWarning");
+  if(warning){warning.textContent=message;warning.hidden=false}
+  toast(message,"error");
+}
+function stopWorkspaceWrites(message){
+  workspaceWriteBlocked=true;
+  state=JSON.parse(committedWorkspace);
+  showWorkspaceWarning(message+" Copy any unsaved text before reloading this page. Existing media is retained.");
+  throw new WorkspaceWriteError(message);
+}
+function assertWorkspaceUnchanged(expectedRaw=observedWorkspaceRaw){
+  if(workspaceWriteBlocked)stopWorkspaceWrites("Workspace editing is paused.");
+  let actual;
+  try{actual=localStorage.getItem(STATE_KEY)}catch{stopWorkspaceWrites("Browser storage is unavailable. Changes were not saved.")}
+  if(actual!==expectedRaw||observedWorkspaceRaw!==expectedRaw)
+    stopWorkspaceWrites("The workspace changed in another tab. Changes were not saved.");
+}
+function persist(){
+  assertWorkspaceUnchanged();
+  state.version=APP_VERSION;
+  let serialized;
+  try{
+    serialized=JSON.stringify(state);
+    localStorage.setItem(STATE_KEY,serialized);
+    if(localStorage.getItem(STATE_KEY)!==serialized)throw new Error("Workspace write verification failed");
+  }catch{stopWorkspaceWrites("Workspace save could not be verified. Storage may be full or unavailable.")}
+  observedWorkspaceRaw=serialized;
+  committedWorkspace=serialized;
+  return true;
+}
+function acceptWorkspaceSnapshot(raw,incoming){
+  state=incoming;
+  observedWorkspaceRaw=raw;
+  committedWorkspace=JSON.stringify(incoming);
+}
+function handleWorkspaceError(error){
+  if(!(error instanceof WorkspaceWriteError))console.error(error);
+}
 function hasMember(){return Boolean(state.currentUserId&&state.users.some(u=>u.id===state.currentUserId))}
 function me(){return state.users.find(u=>u.id===state.currentUserId)||GUEST_PROFILE}
 function requireMe(){
@@ -1768,6 +1840,7 @@ function visiblePosts(){
   }).sort((a,b)=>b.createdAt-a.createdAt);
 }
 function requireParticipation(message="participate"){
+  if(workspaceWriteBlocked){showWorkspaceWarning("Workspace editing is paused. Copy unsaved text before reloading.");return null}
   const current=requireMe();
   if(!current)return null;
   if(!current.participation){toast(`Feed participation is turned off. Enable it in your profile before you ${message}.`,"error");return null}
@@ -1822,7 +1895,9 @@ function applySettings(){
   $('#appShell').dataset.rail=state.settings.rail||'full';
 }
 function setView(view){
-  if(!VIEWS[view])view="home";state.activeView=view;persist();
+  if(!VIEWS[view])view="home";
+  // Navigation remains usable if storage is blocked; it is not a content write.
+  if(state.activeView!==view){state.activeView=view;try{persist()}catch(error){handleWorkspaceError(error);state.activeView=view}}
   $("#viewTitle").textContent=VIEWS[view];
   $$('[data-view]').forEach(button=>{const active=button.dataset.view===view;button.classList.toggle("active",active);button.setAttribute("aria-pressed",String(active));button.setAttribute("aria-current",active?"page":"false")});
   $("#mobileMoreBtn")?.classList.toggle("more-active",["groups","events","saved"].includes(view));
@@ -2289,13 +2364,16 @@ async function publishPost(kind){
   const text=$("#postText").value.trim();if(text&&!BazaarCompositionSafety.confirm(text))return;if(!text&&!pendingMedia.length){toast("Add a caption or media before publishing.","error");return}
   const audience=$("#postAudience").value;const groupId=audience==="group"?$("#postGroup")?.value:null;
   if(audience==="group"&&!state.groups.some(group=>group.id===groupId&&group.memberIds.includes(current.id))){toast("Choose a group you belong to.","error");return}
-  const button=$("#publishPostBtn");button.disabled=true;button.textContent="Publishing…";const media=[];const savedIds=[];
+  const button=$("#publishPostBtn");button.disabled=true;button.textContent="Publishing…";const media=[];const beforeWrite=observedWorkspaceRaw;
   try{
-    for(const item of pendingMedia){await MediaDB.put(item);savedIds.push(item.id);media.push({id:item.id,type:item.type,name:item.name})}
+    assertWorkspaceUnchanged(beforeWrite);
+    for(const item of pendingMedia){await MediaDB.put(item);media.push({id:item.id,type:item.type,name:item.name})}
+    assertWorkspaceUnchanged(beforeWrite);
     const typedTags=$("#postTags").value.split(",").map(tag=>tag.trim().replace(/^#/,"").replace(/[^\p{L}\p{N}_-]/gu,"")).filter(Boolean);
     const post={id:uid("p"),authorId:current.id,type:kind,text,createdAt:now(),editedAt:null,audience,groupId,location:$("#postLocation").value.trim(),tags:Array.from(new Set([...tagsFromText(text),...typedTags])).slice(0,12),media,reactions:{like:[],love:[],fire:[],applause:[]},comments:[],savedBy:[],hiddenBy:[],reportedBy:[],shareCount:0};
-    state.posts.unshift(post);persist();closeModal();setView(kind==="reel"?"reels":"home");toast("Published successfully.","success");
-  }catch(error){for(const id of savedIds)await MediaDB.delete(id);button.disabled=false;button.textContent="Publish";toast("The post could not be saved. Browser storage may be full.","error")}
+    state.posts.unshift(post);persist();
+  }catch(error){button.disabled=false;button.textContent="Publish";if(!(error instanceof WorkspaceWriteError))toast("The post could not be saved. Prepared media is retained.","error");return}
+  closeModal();setView(kind==="reel"?"reels":"home");toast("Saved on this device.","success");
 }
 
 function openComments(id){const p=postById(id);if(!p)return;const body=`<div class="comment-list" id="commentList">${renderComments(p)}</div><div class="comment-compose"><input id="commentInput" maxlength="1000" placeholder="Write a comment"><button type="button" class="primary-btn" id="commentSendBtn">Post</button></div>`;modal('Comments',body);$('#commentSendBtn').addEventListener('click',()=>addComment(id));$('#commentInput').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();addComment(id)}})}
@@ -2331,19 +2409,22 @@ async function preserveAnimatedImage(file){
 
 async function publishStory(){
   const current=requireParticipation("share a story");if(!current)return;const title=$("#storyTitle").value.trim();if(!title&&!pendingMedia.length){toast("Add a caption or media.","error");return}
-  const button=$("#publishStoryBtn");button.disabled=true;button.textContent="Sharing…";const items=[];const stored=[];
+  const button=$("#publishStoryBtn");button.disabled=true;button.textContent="Sharing…";const items=[];const beforeWrite=observedWorkspaceRaw;
   try{
-    for(const media of pendingMedia){await MediaDB.put(media);stored.push(media.id);items.push({id:uid("si"),title:title||media.name||"Story",mediaId:media.id,createdAt:now()})}
+    assertWorkspaceUnchanged(beforeWrite);
+    for(const media of pendingMedia){await MediaDB.put(media);items.push({id:uid("si"),title:title||media.name||"Story",mediaId:media.id,createdAt:now()})}
+    assertWorkspaceUnchanged(beforeWrite);
     if(!items.length)items.push({id:uid("si"),title:title||"New story",mediaId:null,createdAt:now()});const hours=Number($("#storyHours").value)||24;
     const existing=state.stories.find(story=>story.userId===current.id&&story.expiresAt>now());
     if(existing){existing.items=Array.isArray(existing.items)?existing.items:[];existing.items.push(...items);existing.title=title||existing.title;existing.createdAt=now();existing.expiresAt=now()+hours*3600000;existing.viewedBy=[]}
     else state.stories.unshift({id:uid("s"),userId:current.id,title:title||"New story",createdAt:now(),expiresAt:now()+hours*3600000,items,viewedBy:[]});
-    persist();closeModal();setView("home");toast(existing?"Story updated with new slides.":"Story shared.","success");
-  }catch(error){for(const id of stored)await MediaDB.delete(id);button.disabled=false;button.textContent="Share story";toast("The story could not be saved.","error")}
+    persist();
+  }catch(error){button.disabled=false;button.textContent="Share story";if(!(error instanceof WorkspaceWriteError))toast("The story could not be saved. Prepared media is retained.","error");return}
+  closeModal();setView("home");toast("Story saved on this device.","success");
 }
 async function deleteStory(id){
-  const current=requireMe();if(!current)return;const story=state.stories.find(item=>item.id===id);if(!story||story.userId!==current.id)return;if(!confirm("Delete this local story and its media?"))return;
-  for(const item of story.items||[])if(item.mediaId)await MediaDB.delete(item.mediaId);state.stories=state.stories.filter(item=>item.id!==id);persist();closeModal();renderView();toast("Story deleted.","success");
+  const current=requireMe();if(!current)return;const story=state.stories.find(item=>item.id===id);if(!story||story.userId!==current.id)return;if(!confirm("Delete this local story? Its media will be retained to protect shared artwork."))return;
+  state.stories=state.stories.filter(item=>item.id!==id);persist();closeModal();renderView();toast("Story deleted. Media retained.","success");
 }
 function react(id,type){const current=requireParticipation("react");if(!current)return;const post=postById(id);if(!post)return;post.reactions=post.reactions||{like:[],love:[],fire:[],applause:[]};for(const key of Object.keys(post.reactions))post.reactions[key]=post.reactions[key].filter(userId=>userId!==current.id);if(type&&!(post.reactions[type]||[]).includes(current.id))post.reactions[type]=[...(post.reactions[type]||[]),current.id];persist();if(post.authorId!==current.id)addNotification(`${current.name} reacted to your post.`,"reaction",post.authorId,{postId:post.id});renderView();renderRightRail()}
 function toggleSave(id){const current=requireMe();if(!current)return;const post=postById(id);if(!post)return;post.savedBy=post.savedBy||[];post.savedBy=post.savedBy.includes(current.id)?post.savedBy.filter(userId=>userId!==current.id):[...post.savedBy,current.id];persist();renderView();toast(post.savedBy.includes(current.id)?"Saved privately.":"Removed from saved.","success")}
@@ -2434,10 +2515,8 @@ function openEditPost(id){
 function deletePost(id){
   const current=requireMe();if(!current)return;
   const post=postById(id);if(!post||post.authorId!==current.id)return;
-  if(!confirm('Delete this local post and its comments?'))return;
-  Promise.all((post.media||[]).map(media=>MediaDB.delete(media.id))).finally(()=>{
-    state.posts=state.posts.filter(item=>item.id!==id);persist();closeModal();renderView();renderRightRail();toast('Post deleted.','success');
-  });
+  if(!confirm('Delete this local post and its comments? Attached media will be retained to protect shared artwork.'))return;
+  state.posts=state.posts.filter(item=>item.id!==id);persist();closeModal();renderView();renderRightRail();toast('Post deleted. Media retained.','success');
 }
 
 function deleteComment(postId,commentId){const current=requireMe();if(!current)return;const post=postById(postId);if(!post)return;const comment=(post.comments||[]).find(item=>item.id===commentId);if(!comment||!(comment.authorId===current.id||post.authorId===current.id))return;if(!confirm('Delete this local comment?'))return;post.comments=(post.comments||[]).filter(item=>item.id!==commentId);persist();openComments(postId);renderView()}
@@ -2485,7 +2564,28 @@ function editProfile(){
   if(current.avatarMediaId)MediaDB.get(current.avatarMediaId).then(item=>{if(item?.dataUrl)$("#avatarEditPreview").innerHTML=`<img src="${esc(item.dataUrl)}" alt="">`});
   $("#editAvatar").onchange=async event=>{const file=event.target.files?.[0];if(!file)return;if(!file.type.startsWith("image/"))return toast("Choose an image file.","error");if(file.size>12*1024*1024)return toast("Profile images must be 12 MB or smaller.","error");try{const dataUrl=file.type==="image/gif"?await fileToDataUrl(file):await downscaleImage(file,900,.88);pendingAvatar={id:uid("m"),type:file.type,name:file.name,dataUrl,createdAt:now()};removeAvatar=false;$("#avatarEditPreview").innerHTML=`<img src="${esc(dataUrl)}" alt="">`}catch{toast("The profile image could not be prepared.","error")}};
   $("#removeAvatarBtn").onclick=()=>{removeAvatar=true;pendingAvatar=null;$("#avatarEditPreview").textContent=initials($("#editName").value||current.name)};
-  $("#saveProfileBtn").onclick=async()=>{const name=$("#editName").value.trim(),handle=normalizeHandle($("#editHandle").value);if(!name||!handle)return toast("Add a display name and handle.","error");if(state.users.some(user=>user.id!==current.id&&user.handle===handle))return toast("That handle is already used locally.","error");const oldAvatar=current.avatarMediaId;if(pendingAvatar){await MediaDB.put(pendingAvatar);current.avatarMediaId=pendingAvatar.id}else if(removeAvatar)current.avatarMediaId=null;current.name=name;current.handle=handle;current.number333=normalizeMemberNumber($("#editNumber").value);current.numberKind=current.number333.startsWith("333")?"network":current.number333?"existing":"none";current.bio=$("#editBio").value.trim();current.location=$("#editLocation").value.trim();const websiteInput=$("#editWebsite").value.trim();const websiteCandidate=websiteInput&&!websiteInput.includes("://")?"https://"+websiteInput:websiteInput;const websiteUrl=websiteCandidate?validHttpUrl(websiteCandidate):"";if(websiteInput&&!websiteUrl)return toast("Please enter a valid website, such as www.example.com.","error");current.website=websiteUrl;current.participation=$("#editParticipation").checked;current.privateProfile=$("#editPrivateProfile").checked;current.identitySource=current.identitySource==="hollo"?"hollo":"bazaar-local";persist();if(oldAvatar&&oldAvatar!==current.avatarMediaId)await MediaDB.delete(oldAvatar);closeModal();updateProfileChip();setView("profile");toast("Profile saved locally.","success")};
+  $("#saveProfileBtn").onclick=async()=>{
+    const button=$("#saveProfileBtn"),name=$("#editName").value.trim(),handle=normalizeHandle($("#editHandle").value);
+    if(!name||!handle)return toast("Add a display name and handle.","error");
+    if(state.users.some(user=>user.id!==current.id&&user.handle===handle))return toast("That handle is already used locally.","error");
+    const websiteInput=$("#editWebsite").value.trim(),websiteCandidate=websiteInput&&!websiteInput.includes("://")?"https://"+websiteInput:websiteInput;
+    const websiteUrl=websiteCandidate?validHttpUrl(websiteCandidate):"";
+    if(websiteInput&&!websiteUrl)return toast("Please enter a valid website, such as www.example.com.","error");
+    const beforeWrite=observedWorkspaceRaw, number333=normalizeMemberNumber($("#editNumber").value);
+    const changes={name,handle,number333,numberKind:number333.startsWith("333")?"network":number333?"existing":"none",bio:$("#editBio").value.trim(),location:$("#editLocation").value.trim(),website:websiteUrl,participation:$("#editParticipation").checked,privateProfile:$("#editPrivateProfile").checked,identitySource:current.identitySource==="hollo"?"hollo":"bazaar-local"};
+    const avatar=pendingAvatar,clearAvatar=removeAvatar;
+    button.disabled=true;
+    try{
+      assertWorkspaceUnchanged(beforeWrite);
+      if(current!==me())stopWorkspaceWrites("The selected profile changed before saving.");
+      if(avatar)await MediaDB.put(avatar);
+      assertWorkspaceUnchanged(beforeWrite);
+      if(avatar)changes.avatarMediaId=avatar.id;else if(clearAvatar)changes.avatarMediaId=null;
+      Object.assign(current,changes);persist();
+    }catch(error){button.disabled=false;if(!(error instanceof WorkspaceWriteError))toast("Profile could not be saved. Prepared media is retained.","error");return}
+    // Never delete the previous avatar: another record may reference it.
+    closeModal();updateProfileChip();setView("profile");toast("Profile saved locally.","success");
+  };
 }
 
 function openSearchDialog(){
@@ -2501,11 +2601,24 @@ function openModerationCenter(){
   modal("Moderation & Visibility",`<div class="form-grid"><section class="moderation-section"><h3>Muted profiles</h3><div class="moderation-list">${state.mutedUserIds.length?state.mutedUserIds.map(userId=>{const user=userById(userId);return `<div class="moderation-item"><div class="grow"><strong>${esc(user.name)}</strong><div class="tiny muted">@${esc(user.handle)}</div></div><button class="soft-btn" data-action="unmute-user" data-user-id="${esc(user.id)}">Restore</button></div>`}).join(""):'<div class="small muted">No muted profiles.</div>'}</div></section><section class="moderation-section"><h3>Blocked profiles</h3><div class="moderation-list">${state.blockedUserIds.length?state.blockedUserIds.map(userId=>{const user=userById(userId);return `<div class="moderation-item"><div class="grow"><strong>${esc(user.name)}</strong><div class="tiny muted">@${esc(user.handle)}</div></div><button class="soft-btn" data-action="unblock-user" data-user-id="${esc(user.id)}">Unblock</button></div>`}).join(""):'<div class="small muted">No blocked profiles.</div>'}</div></section><section class="moderation-section"><h3>Hidden posts</h3><div class="moderation-list">${hidden.length?hidden.map(post=>`<div class="moderation-item"><div class="grow"><strong>${esc(userById(post.authorId).name)}</strong><div class="tiny muted">${esc((post.text||"Media post").slice(0,90))}</div></div><button class="soft-btn" data-action="unhide-post" data-id="${esc(post.id)}">Restore</button></div>`).join(""):'<div class="small muted">No hidden posts.</div>'}</div></section><section class="moderation-section"><h3>Local reports</h3><div class="small muted">${state.reports.filter(report=>report.reporterId===current.id).length} report record(s) are stored in this browser for future moderator review.</div></section></div>`,`<button class="soft-btn" data-action="close-modal">Close</button>`,true);
 }
 async function cleanOrphanMedia({silent=false}={}){
-  // Never run silently: unreferenced media may be from an interrupted
-  // import or another tab. Only explicit user action may start cleanup.
   if(silent)return;
-  if(!confirm('Remove media that is unused by this tab? Export your Bazaar workspace and close other Bazaar tabs first.'))return;
-  const referenced=new Set();state.users.forEach(user=>{if(user.avatarMediaId)referenced.add(user.avatarMediaId)});state.posts.forEach(post=>(post.media||[]).forEach(media=>referenced.add(media.id)));state.stories.forEach(story=>(story.items||[]).forEach(item=>{if(item.mediaId)referenced.add(item.mediaId)}));const all=await MediaDB.all();let removed=0;for(const item of all)if(!referenced.has(item.id)){await MediaDB.delete(item.id);removed++}if(!silent)toast(removed?`${removed} unused media item(s) removed.`:"No unused media was found.","success")
+  // Until deletion is coordinated across all tabs, this is a review only.
+  // An apparently unused item may belong to an in-flight save or restore.
+  try{
+    const beforeRead=observedWorkspaceRaw;
+    assertWorkspaceUnchanged(beforeRead);
+    const all=await MediaDB.all();
+    assertWorkspaceUnchanged(beforeRead);
+    const referenced=new Set();
+    for(const user of state.users)if(user.avatarMediaId)referenced.add(user.avatarMediaId);
+    for(const post of state.posts)for(const media of post.media||[])referenced.add(media.id);
+    for(const story of state.stories){
+      if(story.mediaId)referenced.add(story.mediaId);
+      for(const item of story.items||[])if(item.mediaId)referenced.add(item.mediaId);
+    }
+    const unused=all.filter(item=>!referenced.has(item.id)).length;
+    toast(unused+" potentially unused media item(s). No media was deleted; export a backup before any future cleanup.");
+  }catch(error){if(!(error instanceof WorkspaceWriteError))toast("Media inventory could not be read. Nothing was deleted.","error")}
 }
 async function pruneExpiredStories(){
   const remaining=state.stories.filter(story=>story.expiresAt>now());
@@ -2513,7 +2626,7 @@ async function pruneExpiredStories(){
   // First remove expired story references. Media may also belong to a post,
   // profile or another story; never delete it solely because a story expired.
   state.stories=remaining;
-  persist();
+  try{persist()}catch(error){handleWorkspaceError(error);return}
   // Orphan cleanup is a separate deliberate operation. Automatic expiry must
   // not race a second browser tab's media references.
 }
@@ -2524,13 +2637,15 @@ function layoutQuick(){
 
 function openSettings(){
   const current=hasMember()?me():null;
-  modal("Bazaar Art Live Settings & Backup",`<div class="form-grid"><div class="form-grid two"><div class="field"><label for="settingTheme">Theme</label><select id="settingTheme"><option value="dark">Dark</option><option value="light">Light</option><option value="boys">Boys</option><option value="girls">Girls</option></select></div><div class="field"><label for="settingDensity">Density</label><select id="settingDensity"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></div></div><div class="form-grid two"><div class="field"><label for="settingFont">Font scale</label><input id="settingFont" type="number" min="0.85" max="1.25" step="0.05" value="${Number(state.settings.fontScale)||1}"></div><div class="field"><label for="settingWidth">Feed width</label><input id="settingWidth" type="number" min="520" max="900" step="20" value="${Number(state.settings.feedWidth)||680}"></div></div><label class="form-check"><input id="settingAutoplay" type="checkbox" ${state.settings.autoplay?'checked':''}><span>Autoplay a local reel only while it is mostly visible.</span></label><label class="form-check"><input id="settingContentFilter" type="checkbox" ${state.settings.contentFilter?'checked':''}><span>Hide posts I have locally reported.</span></label><div class="section-card"><span class="section-kicker">Shared Identity</span><p class="small muted">${current?`${esc(current.name)} · ${esc(current.identitySource||'local profile')} · ${esc(current.number333||'no number')}`:'No participating profile selected.'}</p><div class="card-actions"><button class="soft-btn" id="settingsImportHolloBtn" type="button">Refresh from HOLLO</button><a class="soft-btn" href="./EVen_mail_index.html#apply">Apply for E=Ven Email</a><button class="soft-btn" id="moderationCenterBtn" type="button">Moderation & Visibility</button></div></div><div class="section-card"><span class="section-kicker">Portable Workspace</span><div class="card-actions"><button class="soft-btn" id="exportWorkspaceNowBtn" type="button">Export JSON + Media</button><button class="soft-btn" id="importWorkspaceNowBtn" type="button">Import Workspace</button><button class="soft-btn" id="cleanMediaBtn" type="button">Clean Unused Media</button><button class="danger-btn" id="resetWorkspaceBtn" type="button">Reset Local Bazaar</button></div></div><div class="section-card"><span class="section-kicker">Service Status</span><p class="small muted">This build is local-first. Public accounts, synchronized feeds, moderation queues, notifications, and remote media delivery require authenticated backend services.</p><a class="primary-btn" href="https://buy.stripe.com/7sY9AU9Nv6G02jj3En4AU0r" target="_blank" rel="noopener noreferrer">Support the 333 Network</a></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="saveSettingsBtn" type="button">Save Settings</button>`,true);
+  modal("Bazaar Art Live Settings & Backup",`<div class="form-grid"><div class="form-grid two"><div class="field"><label for="settingTheme">Theme</label><select id="settingTheme"><option value="dark">Dark</option><option value="light">Light</option><option value="boys">Boys</option><option value="girls">Girls</option></select></div><div class="field"><label for="settingDensity">Density</label><select id="settingDensity"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></div></div><div class="form-grid two"><div class="field"><label for="settingFont">Font scale</label><input id="settingFont" type="number" min="0.85" max="1.25" step="0.05" value="${Number(state.settings.fontScale)||1}"></div><div class="field"><label for="settingWidth">Feed width</label><input id="settingWidth" type="number" min="520" max="900" step="20" value="${Number(state.settings.feedWidth)||680}"></div></div><label class="form-check"><input id="settingAutoplay" type="checkbox" ${state.settings.autoplay?'checked':''}><span>Autoplay a local reel only while it is mostly visible.</span></label><label class="form-check"><input id="settingContentFilter" type="checkbox" ${state.settings.contentFilter?'checked':''}><span>Hide posts I have locally reported.</span></label><div class="section-card"><span class="section-kicker">Shared Identity</span><p class="small muted">${current?`${esc(current.name)} · ${esc(current.identitySource||'local profile')} · ${esc(current.number333||'no number')}`:'No participating profile selected.'}</p><div class="card-actions"><button class="soft-btn" id="settingsImportHolloBtn" type="button">Refresh from HOLLO</button><a class="soft-btn" href="./EVen_mail_index.html#apply">Apply for E=Ven Email</a><button class="soft-btn" id="moderationCenterBtn" type="button">Moderation & Visibility</button></div></div><div class="section-card"><span class="section-kicker">Portable Workspace</span><div class="card-actions"><button class="soft-btn" id="exportWorkspaceNowBtn" type="button">Export JSON + Media</button><button class="soft-btn" id="importWorkspaceNowBtn" type="button">Import Workspace</button><button class="soft-btn" id="cleanMediaBtn" type="button">Review Unused Media</button><button class="danger-btn" id="resetWorkspaceBtn" type="button">Reset Workspace (Keep Media)</button></div></div><div class="section-card"><span class="section-kicker">Service Status</span><p class="small muted">This build is local-first. Public accounts, synchronized feeds, moderation queues, notifications, and remote media delivery require authenticated backend services.</p><a class="primary-btn" href="https://buy.stripe.com/7sY9AU9Nv6G02jj3En4AU0r" target="_blank" rel="noopener noreferrer">Support the 333 Network</a></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="saveSettingsBtn" type="button">Save Settings</button>`,true);
   $("#settingTheme").value=state.settings.theme||"dark";$("#settingDensity").value=state.settings.density||"comfortable";$("#settingsImportHolloBtn").onclick=()=>importHolloProfile();$("#exportWorkspaceNowBtn").onclick=exportWorkspaceFile;$("#importWorkspaceNowBtn").onclick=()=>$("#workspaceImportInput").click();$("#cleanMediaBtn").onclick=cleanOrphanMedia;$("#moderationCenterBtn").onclick=openModerationCenter;$("#resetWorkspaceBtn").onclick=resetWorkspace;
   $("#saveSettingsBtn").onclick=()=>{state.settings.theme=$("#settingTheme").value;state.settings.density=$("#settingDensity").value;state.settings.fontScale=clamp(Number($("#settingFont").value)||1,.85,1.25);state.settings.feedWidth=clamp(Number($("#settingWidth").value)||680,520,900);state.settings.autoplay=$("#settingAutoplay").checked;state.settings.contentFilter=$("#settingContentFilter").checked;persist();applySettings();closeModal();renderView();renderRightRail();toast("Settings saved.","success")};
 }
 
 async function exportWorkspaceFile(){
-  const media=await MediaDB.all();
+  if(initialWorkspaceWarning)return toast("Backup not created: the saved workspace could not be read. Preserve existing browser data.","error");
+  let media;
+  try{media=await MediaDB.all()}catch{toast("Backup not created: media could not be read. Existing workspace is unchanged.","error");return}
   const payload={schema:'bazaar-art-live-workspace',version:APP_VERSION,exportedAt:new Date().toISOString(),state,media};
   const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=`Bazaar_Art_Live_${new Date().toISOString().slice(0,10)}.json`;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),700);toast('Bazaar workspace exported.','success');
 }
@@ -2538,6 +2653,8 @@ async function exportWorkspaceFile(){
 async function importWorkspaceFile(file){
   if(!file)return;
   try{
+    assertWorkspaceUnchanged();
+    const previousRaw=observedWorkspaceRaw;
     if(file.size>150*1024*1024)throw new Error("Backup is larger than 150 MB");
     const parsed=JSON.parse(await file.text());
     const raw=parsed?.schema==="bazaar-art-live-workspace"?parsed.state:parsed;
@@ -2565,7 +2682,7 @@ async function importWorkspaceFile(file){
           throw new Error("Backup media id collides with existing media");
       }else staged.push(item);
     }
-    const previousRaw=localStorage.getItem(STATE_KEY);
+    assertWorkspaceUnchanged(previousRaw);
     if(!confirm("Replace this device’s current Bazaar Art workspace with this backup? Existing media will be preserved. Export your current workspace first."))return;
     if(localStorage.getItem(STATE_KEY)!==previousRaw)throw new Error("Workspace changed in another tab");
     // New media is written in one atomic IndexedDB transaction; a failure
@@ -2581,12 +2698,9 @@ async function importWorkspaceFile(file){
         tx.onerror=()=>reject(tx.error||new Error("Media import failed"));
       });
     }
-    if(localStorage.getItem(STATE_KEY)!==previousRaw)
-      throw new Error("Workspace changed during backup import");
-    const serialized=JSON.stringify({...incoming,version:APP_VERSION});
-    localStorage.setItem(STATE_KEY,serialized);
-    if(localStorage.getItem(STATE_KEY)!==serialized)throw new Error("Workspace persistence failed");
+    assertWorkspaceUnchanged(previousRaw);
     state=incoming;
+    persist();
     applySettings();updateProfileChip();updateBadges();closeModal();
     setView(state.activeView||"home");
     toast("Bazaar workspace imported. Existing local media preserved.","success");
@@ -2597,8 +2711,8 @@ async function importWorkspaceFile(file){
 }
 
 function resetWorkspace(){
-  if(!confirm('Reset all local Bazaar Art posts, profiles, events, groups, notifications, settings, and media on this device?'))return;
-  state=seedState();storage.remove(STATE_KEY);MediaDB.clear().finally(()=>{persist();applySettings();updateProfileChip();updateBadges();closeModal();setView('home');openFirstRunProfile();toast('Local Bazaar Art workspace reset.','success')});
+  if(!confirm('Reset this local Bazaar workspace (posts, profiles, events, groups and settings)? Media files will remain on this device and in exports. Export a backup first.'))return;
+  state=seedState();persist();applySettings();updateProfileChip();updateBadges();closeModal();setView('home');openFirstRunProfile();toast('Workspace reset. Media retained.','success');
 }
 
 function markAllRead(){
@@ -3231,12 +3345,34 @@ setInterval(() => {
 
 }, 60000);
 window.addEventListener("storage",event=>{
-  if(event.key===STATE_KEY&&event.newValue){try{state=normalizeState(JSON.parse(event.newValue));applySettings();updateProfileChip();updateBadges();renderView();renderRightRail();toast("Bazaar Art refreshed changes from another tab.","success")}catch{}return}
+  if(event.key===STATE_KEY||event.key===null){
+    try{
+      const raw=localStorage.getItem(STATE_KEY);
+      if(raw===observedWorkspaceRaw)return;
+      if(raw===null)stopWorkspaceWrites("The workspace was removed in another tab.");
+      const parsed=JSON.parse(raw);
+      if(!parsed||!Array.isArray(parsed.users)||!Array.isArray(parsed.posts))throw new Error("Invalid workspace");
+      acceptWorkspaceSnapshot(raw,normalizeState(parsed));
+      // An open form may hold references to records from the previous snapshot.
+      // Do not allow that form to overwrite (or claim to edit) newer records.
+      if($("#activeModalLayer")){
+        workspaceWriteBlocked=true;
+        showWorkspaceWarning("The workspace changed while a dialog was open. Editing is paused. Copy unsaved text before reloading.");
+      }
+      applySettings();updateProfileChip();updateBadges();renderView();renderRightRail();toast("Bazaar Art refreshed changes from another tab.","success");
+    }catch(error){if(!(error instanceof WorkspaceWriteError)){try{stopWorkspaceWrites("The updated workspace could not be read.")}catch(failure){handleWorkspaceError(failure)}}}
+    return;
+  }
   if(event.key===HOLLO_STORAGE_KEY||event.key===IDENTITY_HANDOFF_KEY){if(importHolloProfile({silent:true})){updateProfileChip();updateBadges();renderView();renderRightRail();toast("Bazaar Art refreshed the shared HOLLO profile.","success")}}
 });
 document.addEventListener("333-hollo-profile-created",()=>{if(importHolloProfile({silent:true})){updateProfileChip();renderView();renderRightRail()}});
 document.querySelectorAll('[data-vnv-live-theme]').forEach(b=>b.addEventListener('click',()=>{state.settings.theme=b.dataset.vnvLiveTheme;persist();applySettings()}));
-adoptHolloIdentityOnLoad();applySettings();bind();updateProfileChip();updateBadges();setView(state.activeView||"home");pruneExpiredStories();if(!hasMember())setTimeout(openFirstRunProfile,120);
+// Expected write failures already have a persistent user-visible warning.
+window.addEventListener("error",event=>{if(event.error instanceof WorkspaceWriteError)event.preventDefault()});
+window.addEventListener("unhandledrejection",event=>{if(event.reason instanceof WorkspaceWriteError)event.preventDefault()});
+if(initialWorkspaceWarning)showWorkspaceWarning(initialWorkspaceWarning);
+if(!workspaceWriteBlocked){try{adoptHolloIdentityOnLoad()}catch(error){handleWorkspaceError(error)}}
+applySettings();bind();updateProfileChip();updateBadges();setView(state.activeView||"home");if(!workspaceWriteBlocked)pruneExpiredStories();if(!hasMember()&&!workspaceWriteBlocked)setTimeout(openFirstRunProfile,120);
 
 })();
 </script>
