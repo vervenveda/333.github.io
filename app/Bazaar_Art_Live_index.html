@@ -1641,12 +1641,6 @@ const formatTime=ts=>{const d=Math.max(0,now()-Number(ts||0)),s=Math.floor(d/100
 const formatDate=ts=>new Date(ts).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 const clamp=(n,a,b)=>Math.min(b,Math.max(a,n));
 
-// Identity handoff reads are optional; the workspace itself never falls back
-// to volatile storage for a successful write.
-const storage={
-  get(k,f){try{const v=localStorage.getItem(k);return v?JSON.parse(v):f}catch{return f}}
-};
-
 const MediaDB={
   db:null,
   open(){return new Promise((resolve,reject)=>{if(this.db)return resolve(this.db);if(!('indexedDB'in window))return reject(new Error('IndexedDB unavailable'));const req=indexedDB.open('bazaar_live_media_v1',1);req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains('media'))db.createObjectStore('media',{keyPath:'id'})};req.onsuccess=()=>{this.db=req.result;resolve(this.db)};req.onerror=()=>reject(req.error||new Error('Media database failed'))})},
@@ -1922,32 +1916,49 @@ function updateProfileChip(){
 }
 
 
+function normalizeHolloIdentity(record,source){
+  // Both records are unverified device-local enrollment snapshots.
+  if(record?.enrollment?.complete!==true||typeof record.profile?.name!=="string")return null;
+  const name=record.profile.name.trim().slice(0,80);
+  const handle=normalizeHandle(record.profile.handle||name);
+  if(!name||!handle)return null;
+  const number=normalizeMemberNumber(record.profile.number);
+  const kind=record.profile.numberKind||record.enrollment.numberChoice;
+  return {
+    name,handle,number,
+    numberKind:number&&["existing","network"].includes(kind)?kind:"none",
+    profileId:typeof record.profile.id==="string"?record.profile.id.trim().slice(0,128):"",
+    completedAt:typeof record.enrollment.completedAt==="string"?record.enrollment.completedAt:null,
+    source
+  };
+}
+
 function readHolloIdentity(){
-  let handoff=null;
-  let hollo=null;
-  try{handoff=storage.get(IDENTITY_HANDOFF_KEY,null)}catch{}
-  if(handoff&&handoff.schema==='333-identity-handoff'&&handoff.enrollment?.complete&&handoff.profile?.name){
-    return {
-      name:safeText(handoff.profile.name).slice(0,80),
-      handle:normalizeHandle(handoff.profile.handle||handoff.profile.name),
-      number:normalizeMemberNumber(handoff.profile.number),
-      numberKind:safeText(handoff.profile.numberKind||handoff.enrollment.numberChoice||'none'),
-      completedAt:handoff.enrollment.completedAt||handoff.handedOffAt||null,
-      source:'HOLLO enrollment handoff'
-    };
-  }
-  try{hollo=storage.get(HOLLO_STORAGE_KEY,null)}catch{}
-  if(hollo?.enrollment?.complete&&hollo.profile?.name){
-    return {
-      name:safeText(hollo.profile.name).slice(0,80),
-      handle:normalizeHandle(hollo.profile.handle||hollo.profile.name),
-      number:normalizeMemberNumber(hollo.profile.number),
-      numberKind:safeText(hollo.profile.numberKind||hollo.enrollment.numberChoice||'none'),
-      completedAt:hollo.enrollment.completedAt||null,
-      source:'HOLLO local enrollment'
-    };
-  }
-  return null;
+  try{
+    // The current enrollment record takes precedence; an incomplete/reset
+    // enrollment must not silently revive an older handoff.
+    const holloRaw=localStorage.getItem(HOLLO_STORAGE_KEY);
+    if(holloRaw!==null)return normalizeHolloIdentity(JSON.parse(holloRaw),"HOLLO local enrollment");
+    const handoffRaw=localStorage.getItem(IDENTITY_HANDOFF_KEY);
+    if(handoffRaw===null)return null;
+    const handoff=JSON.parse(handoffRaw);
+    if(handoff?.schema!=="333-identity-handoff")return null;
+    return normalizeHolloIdentity(handoff,"HOLLO enrollment handoff");
+  }catch{return null}
+}
+
+function holloIdentitySnapshot(identity){
+  return identity?JSON.stringify(identity):null;
+}
+
+let lastObservedHolloIdentity=holloIdentitySnapshot(readHolloIdentity());
+function observeHolloIdentityChange(){
+  const identity=readHolloIdentity(),snapshot=holloIdentitySnapshot(identity);
+  if(snapshot===lastObservedHolloIdentity)return false;
+  lastObservedHolloIdentity=snapshot;
+  // Notifications alone are safe, including when a composer is open.
+  toast(identity?"HOLLO profile details are available or changed. Review them in Settings if you choose. Your selected Bazaar profile is unchanged.":"HOLLO enrollment is no longer available here. Your selected Bazaar profile is unchanged.");
+  return true;
 }
 
 function uniqueLocalHandle(preferred,excludeId=''){
@@ -1961,66 +1972,109 @@ function uniqueLocalHandle(preferred,excludeId=''){
   return candidate;
 }
 
-function importHolloProfile({silent=false}={}){
+function savedArtistProfiles(){
+  // Do not expose seeded demo accounts as selectable local artist profiles.
+  const demoIds=new Set(["u_founder","u_arella","u_maya","u_kai","u_luna","u_eiren","u_guest_viewer"]);
+  return state.users.filter(user=>!demoIds.has(user.id)&&["bazaar-local","hollo","local"].includes(user.identitySource));
+}
+
+function applyReviewedHolloProfile(expectedSnapshot,targetId,expectedWorkspace,expectedCurrentId){
   const identity=readHolloIdentity();
-  if(!identity){
-    if(!silent){
-      toast('No shared HOLLO profile found. You can enroll from the HOLLO link in the Network menu, or continue using Bazaar locally.','error');
-    }
+  if(!identity||holloIdentitySnapshot(identity)!==expectedSnapshot){
+    toast("HOLLO details changed since review. Open the review again before applying.","error");
     return false;
   }
-
-  const identityKey=(identity.number||identity.handle||identity.name).toLowerCase();
-  let user=state.users.find(item=>item.identitySource==='hollo'&&item.identityKey===identityKey)||state.users.find(item=>item.identitySource==='hollo'&&((identity.number&&item.number333===identity.number)||(identity.handle&&item.handle===identity.handle)));
-
+  assertWorkspaceUnchanged(expectedWorkspace);
+  if(state.currentUserId!==expectedCurrentId){
+    toast("The selected Bazaar profile changed. Review again before applying.","error");
+    return false;
+  }
+  // Never match or merge on a name, handle, phone number or local HOLLO ID.
+  // The user explicitly chooses a previously linked profile, or a new one.
+  let user=targetId?savedArtistProfiles().find(item=>item.id===targetId&&item.identitySource==="hollo"):null;
+  if(targetId&&!user){
+    toast("Choose a saved HOLLO-linked profile or create a new linked profile.","error");
+    return false;
+  }
+  const identityKey=(identity.number||identity.handle).toLowerCase(); // legacy display metadata, not an authority
   if(!user){
     user={
-      id:uid('u'),name:identity.name,
-      handle:uniqueLocalHandle(identity.handle||identity.name),
-      number333:identity.number,
-      numberKind:identity.numberKind,
-      identitySource:'hollo',identityKey,
+      id:uid("u"),name:identity.name,handle:uniqueLocalHandle(identity.handle),
+      number333:identity.number,numberKind:identity.numberKind,
+      identitySource:"hollo",identityKey,holloProfileId:identity.profileId,
       identityUpdatedAt:identity.completedAt||now(),
-      bio:'333 Network member participating through HOLLO enrollment.',
-      location:'',website:'',verified:false,participation:true,privateProfile:false,
+      bio:"333 Network member participating through HOLLO enrollment.",
+      location:"",website:"",verified:false,participation:true,privateProfile:false,
       avatarMediaId:null,followers:[],following:[],createdAt:now()
     };
     state.users.push(user);
     state.notifications.unshift({
-      id:uid('n'),userId:user.id,type:'welcome',
-      text:'Your HOLLO enrollment profile is now connected to Bazaar Art Live. 🎨',
+      id:uid("n"),userId:user.id,type:"welcome",
+      text:"Your local HOLLO profile has been connected to Bazaar Art Live.",
       createdAt:now(),read:false
     });
   }else{
-    user.name=identity.name;user.number333=identity.number;user.numberKind=identity.numberKind;user.identitySource='hollo';user.identityKey=identityKey;user.identityUpdatedAt=identity.completedAt||now();
-    if(identity.handle&&user.handle!==identity.handle)user.handle=uniqueLocalHandle(identity.handle,user.id);
+    // Update only the explicitly selected linked profile; retain the Bazaar ID,
+    // artwork, posts, bio, avatar, followers and participation preferences.
+    Object.assign(user,{
+      name:identity.name,number333:identity.number,numberKind:identity.numberKind,
+      identityKey,holloProfileId:identity.profileId,identityUpdatedAt:identity.completedAt||now(),
+      verified:false
+    });
+    if(user.handle!==identity.handle)user.handle=uniqueLocalHandle(identity.handle,user.id);
   }
-
   state.currentUserId=user.id;
   persist();
-  updateProfileChip();
-  updateBadges();
-
-  document.dispatchEvent(new CustomEvent('333-bazaar-profile-imported',{detail:{
-    userId:user.id,name:user.name,handle:user.handle,number:user.number333,source:'hollo'
+  updateProfileChip();updateBadges();
+  document.dispatchEvent(new CustomEvent("333-bazaar-profile-imported",{detail:{
+    userId:user.id,name:user.name,handle:user.handle,number:user.number333,source:"hollo"
   }}));
-
-  if(!silent){
-    closeModal();
-    setView('home');
-    toast('HOLLO enrollment profile connected to Bazaar Art Live.','success');
-  }
+  closeModal();setView("home");
+  toast("Selected local HOLLO profile connected to Bazaar Art Live.","success");
   return true;
 }
 
-function adoptHolloIdentityOnLoad(){
+function importHolloProfile(){
+  if(workspaceWriteBlocked){showWorkspaceWarning("Workspace editing is paused. Copy unsaved text before reloading.");return false}
   const identity=readHolloIdentity();
-  if(!identity)return false;
-  const current=hasMember()?me():null;
-  if(!current||current.identitySource==='hollo')return importHolloProfile({silent:true});
-  return false;
+  if(!identity){
+    toast("No completed local HOLLO enrollment found. You can continue using Bazaar locally.","error");
+    return false;
+  }
+  const snapshot=holloIdentitySnapshot(identity),expectedWorkspace=observedWorkspaceRaw,expectedCurrentId=state.currentUserId;
+  const linked=savedArtistProfiles().filter(user=>user.identitySource==="hollo");
+  const options=linked.map(user=>`<option value="${esc(user.id)}">Refresh ${esc(user.name)} (@${esc(user.handle)})</option>`).join("");
+  modal("Review HOLLO profile",`<div class="form-grid"><p class="small muted">This is a local enrollment snapshot, not verified identity or number ownership. No profile will change unless you apply it below.</p><div class="section-card"><strong>${esc(identity.name)}</strong><div class="small muted">@${esc(identity.handle)}${identity.number?" · "+esc(identity.number):""}</div></div><div class="field"><label for="holloProfileTarget">Choose what to do</label><select id="holloProfileTarget"><option value="" disabled selected>Choose an action</option><option value="__new__">Create a new linked art profile</option>${options}</select></div><p class="small muted">A separate art profile will never be replaced. Existing posts and media stay with their original profile. You can switch back in Settings.</p></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="applyHolloProfileBtn" type="button">Apply and use selected profile</button>`);
+  $("#applyHolloProfileBtn").onclick=()=>{
+    const choice=$("#holloProfileTarget").value;
+    if(!choice)return toast("Choose whether to create or refresh a linked profile.","error");
+    applyReviewedHolloProfile(snapshot,choice==="__new__"?"":choice,expectedWorkspace,expectedCurrentId);
+  };
+  return true;
 }
 
+function activateSavedProfile(id,expectedWorkspace,expectedCurrentId){
+  assertWorkspaceUnchanged(expectedWorkspace);
+  if(state.currentUserId!==expectedCurrentId)return false;
+  const user=savedArtistProfiles().find(item=>item.id===id);
+  if(!user){toast("Choose a saved local art profile.","error");return false}
+  if(user.id!==state.currentUserId){state.currentUserId=user.id;persist()}
+  updateProfileChip();updateBadges();closeModal();setView("profile");
+  toast("Selected local art profile: "+user.name,"success");
+  return true;
+}
+
+function openSavedProfilePicker(){
+  if(workspaceWriteBlocked){showWorkspaceWarning("Workspace editing is paused. Copy unsaved text before reloading.");return}
+  const profiles=savedArtistProfiles(),expectedWorkspace=observedWorkspaceRaw,expectedCurrentId=state.currentUserId;
+  const options=profiles.map(user=>`<option value="${esc(user.id)}">${esc(user.name)} (@${esc(user.handle)}) · ${user.identitySource==="hollo"?"HOLLO-linked":"Separate art profile"}</option>`).join("");
+  modal("Local art profiles",`<div class="form-grid"><p class="small muted">Choose a profile saved on this device. This is local profile selection, not account sign-in.</p>${profiles.length?`<div class="field"><label for="localProfileChoice">Art profile</label><select id="localProfileChoice">${options}</select></div>`:"<p>No saved local art profiles yet.</p>"}<button class="soft-btn" id="newSeparateArtProfileBtn" type="button">Create Separate Art Profile</button></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button>${profiles.length?'<button class="primary-btn" id="activateSavedProfileBtn" type="button">Use Selected Profile</button>':""}`);
+  $("#newSeparateArtProfileBtn").onclick=openSeparateArtProfile;
+  if(profiles.length){
+    if(profiles.some(user=>user.id===expectedCurrentId))$("#localProfileChoice").value=expectedCurrentId;
+    $("#activateSavedProfileBtn").onclick=()=>activateSavedProfile($("#localProfileChoice").value,expectedWorkspace,expectedCurrentId);
+  }
+}
 
 function openFirstRunProfile(){
   const identity=readHolloIdentity();
@@ -2032,7 +2086,7 @@ function openFirstRunProfile(){
           <span class="entry-status-icon" aria-hidden="true">✓</span>
           <div>
             <p class="entry-status-title">HOLLO profile ready</p>
-            <p class="entry-status-copy">Continue with the same member identity across the 333 Network.</p>
+            <p class="entry-status-copy">Review your local HOLLO enrollment before choosing whether to connect it.</p>
             <div class="entry-status-meta">${esc(identity.name)} · @${esc(identity.handle||'member')} · ${esc(identity.number||'No number selected')}</div>
           </div>
         </div>
@@ -2044,7 +2098,7 @@ function openFirstRunProfile(){
           <span class="entry-status-icon" aria-hidden="true">♧</span>
           <div>
             <p class="entry-status-title">No HOLLO profile found</p>
-            <p class="entry-status-copy">Complete HOLLO enrollment once to use the same identity across all 333 applications.</p>
+            <p class="entry-status-copy">You can enroll in HOLLO or create a separate local art profile.</p>
           </div>
         </div>
         <a class="entry-status-link" href="./HOLLO_333_direct_connect_index.html#enroll">Open HOLLO Enrollment</a>
@@ -2057,8 +2111,8 @@ function openFirstRunProfile(){
   modal(
     'Join Bazaar Art Live',
     `<div class="entry-intro-icon" aria-hidden="true">🎨✨</div>
-     <p class="entry-description">Your member identity connects HOLLO with the creative community.</p>
-     ${statusCard}`,
+     <p class="entry-description">Choose a local art profile, review a HOLLO enrollment, or browse without participating.</p>
+     ${statusCard}${savedArtistProfiles().length?'<button class="soft-btn" id="chooseSavedProfileBtn" type="button">Choose Saved Art Profile</button>':""}`,
     `<button class="soft-btn" id="browseOnlyBtn" type="button">Browse Public Feed</button>${primaryAction}`,
     false,
     'entry'
@@ -2067,6 +2121,7 @@ function openFirstRunProfile(){
   $('#importHolloProfileBtn')?.addEventListener('click',()=>importHolloProfile());
   $('#createSeparateProfileBtn')?.addEventListener('click',openSeparateArtProfile);
   $('#createSeparateProfileLink')?.addEventListener('click',openSeparateArtProfile);
+  $('#chooseSavedProfileBtn')?.addEventListener('click',openSavedProfilePicker);
   $('#browseOnlyBtn').addEventListener('click',()=>{
     closeModal();
     setView('home');
@@ -2637,8 +2692,8 @@ function layoutQuick(){
 
 function openSettings(){
   const current=hasMember()?me():null;
-  modal("Bazaar Art Live Settings & Backup",`<div class="form-grid"><div class="form-grid two"><div class="field"><label for="settingTheme">Theme</label><select id="settingTheme"><option value="dark">Dark</option><option value="light">Light</option><option value="boys">Boys</option><option value="girls">Girls</option></select></div><div class="field"><label for="settingDensity">Density</label><select id="settingDensity"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></div></div><div class="form-grid two"><div class="field"><label for="settingFont">Font scale</label><input id="settingFont" type="number" min="0.85" max="1.25" step="0.05" value="${Number(state.settings.fontScale)||1}"></div><div class="field"><label for="settingWidth">Feed width</label><input id="settingWidth" type="number" min="520" max="900" step="20" value="${Number(state.settings.feedWidth)||680}"></div></div><label class="form-check"><input id="settingAutoplay" type="checkbox" ${state.settings.autoplay?'checked':''}><span>Autoplay a local reel only while it is mostly visible.</span></label><label class="form-check"><input id="settingContentFilter" type="checkbox" ${state.settings.contentFilter?'checked':''}><span>Hide posts I have locally reported.</span></label><div class="section-card"><span class="section-kicker">Shared Identity</span><p class="small muted">${current?`${esc(current.name)} · ${esc(current.identitySource||'local profile')} · ${esc(current.number333||'no number')}`:'No participating profile selected.'}</p><div class="card-actions"><button class="soft-btn" id="settingsImportHolloBtn" type="button">Refresh from HOLLO</button><a class="soft-btn" href="./EVen_mail_index.html#apply">Apply for E=Ven Email</a><button class="soft-btn" id="moderationCenterBtn" type="button">Moderation & Visibility</button></div></div><div class="section-card"><span class="section-kicker">Portable Workspace</span><div class="card-actions"><button class="soft-btn" id="exportWorkspaceNowBtn" type="button">Export JSON + Media</button><button class="soft-btn" id="importWorkspaceNowBtn" type="button">Import Workspace</button><button class="soft-btn" id="cleanMediaBtn" type="button">Review Unused Media</button><button class="danger-btn" id="resetWorkspaceBtn" type="button">Reset Workspace (Keep Media)</button></div></div><div class="section-card"><span class="section-kicker">Service Status</span><p class="small muted">This build is local-first. Public accounts, synchronized feeds, moderation queues, notifications, and remote media delivery require authenticated backend services.</p><a class="primary-btn" href="https://buy.stripe.com/7sY9AU9Nv6G02jj3En4AU0r" target="_blank" rel="noopener noreferrer">Support the 333 Network</a></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="saveSettingsBtn" type="button">Save Settings</button>`,true);
-  $("#settingTheme").value=state.settings.theme||"dark";$("#settingDensity").value=state.settings.density||"comfortable";$("#settingsImportHolloBtn").onclick=()=>importHolloProfile();$("#exportWorkspaceNowBtn").onclick=exportWorkspaceFile;$("#importWorkspaceNowBtn").onclick=()=>$("#workspaceImportInput").click();$("#cleanMediaBtn").onclick=cleanOrphanMedia;$("#moderationCenterBtn").onclick=openModerationCenter;$("#resetWorkspaceBtn").onclick=resetWorkspace;
+  modal("Bazaar Art Live Settings & Backup",`<div class="form-grid"><div class="form-grid two"><div class="field"><label for="settingTheme">Theme</label><select id="settingTheme"><option value="dark">Dark</option><option value="light">Light</option><option value="boys">Boys</option><option value="girls">Girls</option></select></div><div class="field"><label for="settingDensity">Density</label><select id="settingDensity"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></div></div><div class="form-grid two"><div class="field"><label for="settingFont">Font scale</label><input id="settingFont" type="number" min="0.85" max="1.25" step="0.05" value="${Number(state.settings.fontScale)||1}"></div><div class="field"><label for="settingWidth">Feed width</label><input id="settingWidth" type="number" min="520" max="900" step="20" value="${Number(state.settings.feedWidth)||680}"></div></div><label class="form-check"><input id="settingAutoplay" type="checkbox" ${state.settings.autoplay?'checked':''}><span>Autoplay a local reel only while it is mostly visible.</span></label><label class="form-check"><input id="settingContentFilter" type="checkbox" ${state.settings.contentFilter?'checked':''}><span>Hide posts I have locally reported.</span></label><div class="section-card"><span class="section-kicker">Shared Identity</span><p class="small muted">${current?`${esc(current.name)} · ${esc(current.identitySource||'local profile')} · ${esc(current.number333||'no number')}`:'No participating profile selected.'}</p><div class="card-actions"><button class="soft-btn" id="settingsImportHolloBtn" type="button">Review HOLLO Profile</button><button class="soft-btn" id="settingsChooseLocalProfileBtn" type="button">Choose Local Art Profile</button><a class="soft-btn" href="./EVen_mail_index.html#apply">Apply for E=Ven Email</a><button class="soft-btn" id="moderationCenterBtn" type="button">Moderation & Visibility</button></div></div><div class="section-card"><span class="section-kicker">Portable Workspace</span><div class="card-actions"><button class="soft-btn" id="exportWorkspaceNowBtn" type="button">Export JSON + Media</button><button class="soft-btn" id="importWorkspaceNowBtn" type="button">Import Workspace</button><button class="soft-btn" id="cleanMediaBtn" type="button">Review Unused Media</button><button class="danger-btn" id="resetWorkspaceBtn" type="button">Reset Workspace (Keep Media)</button></div></div><div class="section-card"><span class="section-kicker">Service Status</span><p class="small muted">This build is local-first. Public accounts, synchronized feeds, moderation queues, notifications, and remote media delivery require authenticated backend services.</p><a class="primary-btn" href="https://buy.stripe.com/7sY9AU9Nv6G02jj3En4AU0r" target="_blank" rel="noopener noreferrer">Support the 333 Network</a></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="saveSettingsBtn" type="button">Save Settings</button>`,true);
+  $("#settingTheme").value=state.settings.theme||"dark";$("#settingDensity").value=state.settings.density||"comfortable";$("#settingsImportHolloBtn").onclick=importHolloProfile;$("#settingsChooseLocalProfileBtn").onclick=openSavedProfilePicker;$("#exportWorkspaceNowBtn").onclick=exportWorkspaceFile;$("#importWorkspaceNowBtn").onclick=()=>$("#workspaceImportInput").click();$("#cleanMediaBtn").onclick=cleanOrphanMedia;$("#moderationCenterBtn").onclick=openModerationCenter;$("#resetWorkspaceBtn").onclick=resetWorkspace;
   $("#saveSettingsBtn").onclick=()=>{state.settings.theme=$("#settingTheme").value;state.settings.density=$("#settingDensity").value;state.settings.fontScale=clamp(Number($("#settingFont").value)||1,.85,1.25);state.settings.feedWidth=clamp(Number($("#settingWidth").value)||680,520,900);state.settings.autoplay=$("#settingAutoplay").checked;state.settings.contentFilter=$("#settingContentFilter").checked;persist();applySettings();closeModal();renderView();renderRightRail();toast("Settings saved.","success")};
 }
 
@@ -3363,15 +3418,15 @@ window.addEventListener("storage",event=>{
     }catch(error){if(!(error instanceof WorkspaceWriteError)){try{stopWorkspaceWrites("The updated workspace could not be read.")}catch(failure){handleWorkspaceError(failure)}}}
     return;
   }
-  if(event.key===HOLLO_STORAGE_KEY||event.key===IDENTITY_HANDOFF_KEY){if(importHolloProfile({silent:true})){updateProfileChip();updateBadges();renderView();renderRightRail();toast("Bazaar Art refreshed the shared HOLLO profile.","success")}}
+  if(event.key===HOLLO_STORAGE_KEY||event.key===IDENTITY_HANDOFF_KEY)observeHolloIdentityChange();
 });
-document.addEventListener("333-hollo-profile-created",()=>{if(importHolloProfile({silent:true})){updateProfileChip();renderView();renderRightRail()}});
+document.addEventListener("333-hollo-profile-created",observeHolloIdentityChange);
 document.querySelectorAll('[data-vnv-live-theme]').forEach(b=>b.addEventListener('click',()=>{state.settings.theme=b.dataset.vnvLiveTheme;persist();applySettings()}));
 // Expected write failures already have a persistent user-visible warning.
 window.addEventListener("error",event=>{if(event.error instanceof WorkspaceWriteError)event.preventDefault()});
 window.addEventListener("unhandledrejection",event=>{if(event.reason instanceof WorkspaceWriteError)event.preventDefault()});
 if(initialWorkspaceWarning)showWorkspaceWarning(initialWorkspaceWarning);
-if(!workspaceWriteBlocked){try{adoptHolloIdentityOnLoad()}catch(error){handleWorkspaceError(error)}}
+// Startup preserves the selected Bazaar profile; linking requires review and consent.
 applySettings();bind();updateProfileChip();updateBadges();setView(state.activeView||"home");if(!workspaceWriteBlocked)pruneExpiredStories();if(!hasMember()&&!workspaceWriteBlocked)setTimeout(openFirstRunProfile,120);
 
 })();
