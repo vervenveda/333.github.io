@@ -25,5 +25,7 @@ jobs:
         run: node --check tests/public-repository-guardrail.mjs
       - name: Validate Bazaar Art Live inline scripts
         run: node tests/bazaar-live-syntax.mjs
+      - name: Validate Bazaar Art Live persistence and media retention
+        run: node tests/bazaar-live-persistence.mjs
       - name: Reject private architecture and credential material
         run: node tests/public-repository-guardrail.mjs
