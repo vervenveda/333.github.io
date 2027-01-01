@@ -29,5 +29,7 @@ jobs:
         run: node tests/bazaar-live-persistence.mjs
       - name: Validate Bazaar Art Live identity selection
         run: node tests/bazaar-live-identity.mjs
+      - name: Validate Bazaar Art Live feed integrity
+        run: node tests/bazaar-live-feed-integrity.mjs
       - name: Reject private architecture and credential material
         run: node tests/public-repository-guardrail.mjs
