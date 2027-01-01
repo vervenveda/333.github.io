@@ -2397,7 +2397,7 @@ function renderProfile(){
 let reelObserver=null;
 function pauseReelPlayback(){
   reelObserver?.disconnect?.();reelObserver=null;
-  $(".baz-reel-view video").forEach(video=>video.pause());
+  $$(".baz-reel-view video").forEach(video=>video.pause());
 }
 async function hydrateMedia(root=document){
   reelObserver?.disconnect?.();

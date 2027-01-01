@@ -11,12 +11,12 @@ assert.equal([...script.matchAll(/window\.addEventListener\(["']storage["']/g)].
 assert.equal([...script.matchAll(/function renderHome\(/g)].length,1);
 assert.equal([...script.matchAll(/function renderRightRail\(/g)].length,1);
 const instrumented=script.slice(0,boot)+`
-  const actualHome=renderHome,actualRail=renderRightRail;
+  const actualHome=renderHome,actualRail=renderRightRail,actualView=renderView;
   closeModal=updateProfileChip=updateBadges=applySettings=()=>{};
   hydrateAvatars=()=>{};hydrateMedia=()=>{};
   renderView=()=>{renders.view++};renderRightRail=()=>{renders.rail++};
   toast=(message,kind)=>messages.push({message,kind});
-  globalThis.fixture={state:()=>state,seedState,normalizeState,currentFeedPosts,liveConnectionState,renderLiveFeedNotice,recordLocalFeedUpdates,pruneFeedNotice,isSample,renderPostCard,renderPersonCard,renderDiscoverTile,renderReel,renderReels,currentReels,changeReel,changeReelFilter,renderEventCard,actualHome,actualRail,refreshLocalFeedIndicators,shareData,copyText,handleAction,acceptWorkspaceSnapshot};
+  globalThis.fixture={state:()=>state,seedState,normalizeState,currentFeedPosts,liveConnectionState,renderLiveFeedNotice,recordLocalFeedUpdates,pruneFeedNotice,isSample,renderPostCard,renderPersonCard,renderDiscoverTile,renderReel,renderReels,currentReels,changeReel,changeReelFilter,renderEventCard,actualHome,actualRail,actualView,pauseReelPlayback,refreshLocalFeedIndicators,shareData,copyText,handleAction,acceptWorkspaceSnapshot};
 })();`;
 const key="bazaar_live_frontend_v1",now=Date.now();
 const members=[
@@ -31,16 +31,18 @@ const post=(id,authorId="friend",audience="public",fields={})=>({id,authorId,aud
 const base={currentUserId:"artist",users:members,posts:[post("original")],stories:[],groups:[],events:[],blockedUserIds:["blocked"],mutedUserIds:["muted"],settings:{backendUrl:"https://example.invalid",backendStatus:"online"},activeView:"home",feedFilter:"all"};
 function fixture(raw=base){
   const data=new Map([[key,JSON.stringify(raw)]]),messages=[],renders={view:0,rail:0},listeners={},docListeners={},nodes=new Map(),dots=[{className:""}],labels=[{textContent:""}],details=[{textContent:""}],times=[{dataset:{relativeTime:String(now-60000)}}];
+  let pauseCount=0;const reelVideos=[];
   const nav={onLine:true,clipboard:{writeText:async()=>{throw Error("denied")}}};
   const document={visibilityState:"visible",querySelector:sel=>sel==="#activeModalLayer"?null:nodes.get(sel)||null,
-    querySelectorAll:sel=>({"[data-local-feed-dot]":dots,"[data-local-feed-label]":labels,"[data-local-feed-detail]":details,"[data-relative-time]":times}[sel]||[]),
+    querySelectorAll:sel=>({".baz-reel-view video":reelVideos,"[data-local-feed-dot]":dots,"[data-local-feed-label]":labels,"[data-local-feed-detail]":details,"[data-relative-time]":times}[sel]||[]),
     addEventListener:(name,fn)=>(docListeners[name]??=[]).push(fn),
     createElement:()=>({style:{},select(){},remove(){}}),body:{appendChild(){}},execCommand:()=>false};
-  nodes.set("#rightRail",{innerHTML:""});nodes.set("#workspaceStorageWarning",{hidden:true});
+  nodes.set("#viewRoot",{innerHTML:""});nodes.set("#rightRail",{innerHTML:""});nodes.set("#workspaceStorageWarning",{hidden:true});
   const context=vm.createContext({messages,renders,console,URL,navigator:nav,document,window:{addEventListener:(name,fn)=>(listeners[name]??=[]).push(fn),scrollTo(){}},
     matchMedia:()=>({matches:true}),localStorage:{getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)},setTimeout(){},setInterval(){},confirm:()=>true});
   vm.runInContext(instrumented,context);
   return {api:context.fixture,nav,messages,renders,nodes,dots,labels,details,times,
+    addReelVideo:()=>reelVideos.push({pause(){pauseCount++}}),pauseCount:()=>pauseCount,
     update:value=>{const serialized=JSON.stringify(value);data.set(key,serialized);for(const fn of listeners.storage)fn({key,newValue:serialized})},
     event:name=>{for(const fn of listeners[name]||[])fn({})},
     docEvent:name=>{for(const fn of docListeners[name]||[])fn({})},document};
@@ -129,5 +131,20 @@ function fixture(raw=base){
   assert.match(html,/Reel 1 of 3/); // public hidden reel is visible to a guest, not the previous viewer
   assert.match(html,/data-filter="following" disabled/);
   api.changeReelFilter("following");assert.match(api.renderReels(),/Reel 1 of 3/);
+}
+{
+  // Exercise the real render function, not the fixture's stub; starting with
+  // no videos must not throw on initial load, and multiple videos must pause.
+  const f=fixture();
+  assert.doesNotThrow(()=>f.api.actualView());
+  assert.match(f.nodes.get("#viewRoot").innerHTML,/Local workspace/);
+  f.addReelVideo();f.addReelVideo();
+  f.api.state().activeView="reels";
+  assert.doesNotThrow(()=>f.api.actualView());
+  assert.equal(f.pauseCount(),2);
+  assert.match(f.nodes.get("#viewRoot").innerHTML,/BAZ Reels/);
+  f.document.visibilityState="hidden";
+  f.docEvent("visibilitychange");
+  assert.equal(f.pauseCount(),4);
 }
 console.log("BAZAAR_LIVE_FEED_INTEGRITY=PASS");
