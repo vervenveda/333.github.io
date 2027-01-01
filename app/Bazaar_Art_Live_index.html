@@ -1583,7 +1583,7 @@ button :is(strong,b),[role="button"] :is(strong,b),.vnv-live-dock :is(strong,b){
 
   <main class="main-column">
     <header class="topbar">
-      <div class="view-heading"><span>333 Social Feed</span><strong class="view-title" id="viewTitle">Community Feed</strong></div>
+      <div class="view-heading"><span>333 · Local workspace</span><strong class="view-title" id="viewTitle">Community Feed</strong></div>
       <label class="top-search"><span class="sr-only">Search Bazaar Art</span><input id="globalSearch" type="search" placeholder="Search people, posts, tags, groups, and events"><button type="button" class="search-clear" id="clearSearchBtn" aria-label="Clear search" hidden>×</button><span class="search-shortcut">⌘ K</span></label>
       <div class="top-actions">
         <button type="button" class="icon-btn" id="searchBtn" aria-label="Search Bazaar Art">⌕</button>
@@ -1628,6 +1628,22 @@ const STATE_KEY='bazaar_live_frontend_v1';
 const HOLLO_STORAGE_KEY='hollo_333_direct_connect_v1';
 const IDENTITY_HANDOFF_KEY='333_identity_handoff_v1';
 const LEGACY={USERS:'bazaar_users_v2',CURRENT:'bazaar_current_user_v2',POSTS:'bazaar_posts_v2',EVENTS:'bazaar_events_v2',TICKER:'bazaar_ticker_v2'};
+// Known bundled examples remain in the workspace, but are never live activity.
+const SAMPLE_IDS={
+  users:new Set(["u_founder","u_arella","u_maya","u_kai","u_luna","u_eiren"]),
+  posts:new Set(["p_welcome","p_color","p_reel_seed","p_poem"]),
+  stories:new Set(["s1","s2","s3"]),
+  groups:new Set(["g_artists","g_river","g_poetry"]),
+  events:new Set(["e1","e2"])
+};
+function isSample(kind,record){
+  return Boolean(record&&(SAMPLE_IDS[kind]?.has(record.id)||(
+    kind==="posts"&&SAMPLE_IDS.users.has(record.authorId)||
+    kind==="stories"&&SAMPLE_IDS.users.has(record.userId)
+  )));
+}
+function sampleSuffix(kind,record){return isSample(kind,record)?" · Sample":""}
+function localRecordLabel(kind,record){return isSample(kind,record)?"Sample "+({posts:"post",users:"profile",stories:"story",groups:"group",events:"event"}[kind]||"record"):"On this device"}
 const VIEWS={home:'Community Feed',discover:'Explore',reels:'Reels',groups:'Groups',events:'Events',notifications:'Notifications',saved:'Saved',profile:'Profile'};
 const $=(s,r=document)=>r.querySelector(s); const $$=(s,r=document)=>Array.from(r.querySelectorAll(s));
 const now=()=>Date.now(); const uid=(p='id')=>p+'_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8);
@@ -1746,7 +1762,8 @@ function normalizeState(raw){
   normalized.activeView=VIEWS[normalized.activeView]?normalized.activeView:"home";
   normalized.feedFilter=["all","following","art"].includes(normalized.feedFilter)?normalized.feedFilter:"all";
   normalized.profileTab=["posts","reels","saved"].includes(normalized.profileTab)?normalized.profileTab:"posts";
-  if(!normalized.settings.backendUrl)normalized.settings.backendStatus="disconnected";
+  // Imported settings cannot establish a verified network connection.
+  normalized.settings.backendStatus="disconnected";
   return normalized;
 }
 
@@ -1823,7 +1840,7 @@ function isBlocked(id){return state.blockedUserIds.includes(id)}
 function isMuted(id){return state.mutedUserIds.includes(id)}
 function visiblePosts(){
   const current=hasMember()?me():null;
-  if(!current)return state.posts.filter(post=>post.audience==="public"&&!isBlocked(post.authorId)).sort((a,b)=>b.createdAt-a.createdAt);
+  if(!current)return state.posts.filter(post=>post.audience==="public"&&!isBlocked(post.authorId)&&!isMuted(post.authorId)).sort((a,b)=>b.createdAt-a.createdAt);
   return state.posts.filter(post=>!post.hiddenBy?.includes(current.id)&&!isBlocked(post.authorId)&&!isMuted(post.authorId)).filter(post=>{
     if(state.settings.contentFilter&&post.reportedBy?.includes(current.id))return false;
     if(post.authorId===current.id)return true;
@@ -1873,7 +1890,7 @@ function addNotification(text,type="activity",userId=state.currentUserId,meta={}
 }
 function toast(message,kind='info'){const el=document.createElement('div');el.className='toast '+(kind==='error'?'error':kind==='success'?'success':'');el.textContent=message;$('#toastRegion').appendChild(el);setTimeout(()=>el.remove(),3200)}
 function avatarHTML(u,size=''){return `<span class="avatar ${size}" data-avatar-user="${esc(u.id)}">${esc(initials(u.name))}</span>`}
-function audienceLabel(p){return p.audience==='public'?'Public':p.audience==='followers'?'Followers':p.audience==='group'?'Group':'Private'}
+function audienceLabel(p){return p.audience==='public'?'Public in this workspace':p.audience==='followers'?'Local followers':p.audience==='group'?'Local group':'Only me locally'}
 function reactionTotal(p){return Object.values(p.reactions||{}).reduce((n,a)=>n+(Array.isArray(a)?a.length:0),0)}
 function commentTotal(p){return (p.comments||[]).filter(comment=>!isBlocked(comment.authorId)&&!isMuted(comment.authorId)).length}
 function tagsFromText(text){return Array.from(new Set((safeText(text).match(/#[\p{L}\p{N}_-]+/gu)||[]).map(x=>x.slice(1)))).slice(0,12)}
@@ -2231,23 +2248,14 @@ function renderView(){
   root.innerHTML=renderers[state.activeView]();
   hydrateMedia(root);hydrateAvatars(root);
 }
-function renderHome(){
-  const u=me();const stories=state.stories.filter(s=>s.expiresAt>now()&&!isBlocked(s.userId));let posts=visiblePosts();
-  if(state.feedFilter==='following'&&u)posts=posts.filter(p=>u.following.includes(p.authorId)||p.authorId===u.id);
-  if(state.feedFilter==='art')posts=posts.filter(p=>p.tags?.some(t=>/art|studio|color|photo|poetry|motion/i.test(t)));
-  return `<section class="feed-welcome"><div><span class="feed-eyebrow">Art · Ideas · Events · Community</span><h1>Bazaar Art Live</h1><p>Share creative work, discover artists, join groups, and gather around events in the 333 Network. This edition begins as a private, local-first studio.</p></div><span class="status-pill"><span class="status-dot ${state.settings.backendStatus==='online'?'online':''}"></span>${state.settings.backendStatus==='online'?'Connected service':'Saved on this device'}</span></section><div class="stories"><button type="button" class="story add-story" data-action="create-story"><span class="story-ring">＋</span><span>Your story</span></button>${stories.map(s=>{const a=userById(s.userId);return `<button type="button" class="story" data-action="open-story" data-id="${esc(s.id)}"><span class="story-ring ${s.viewedBy?.includes(u.id)?'viewed':''}">${avatarHTML(a)}</span><span>${esc(a.name.split(' ')[0])}</span></button>`}).join('')}</div>
-  <section class="composer-card"><div class="composer-row">${u?avatarHTML(u):'<span class="avatar">✨</span>'}<button class="composer-launch" data-action="create-post">Share artwork, an idea, an event, or an announcement…</button></div><div class="composer-tools"><button class="tool-btn" data-action="create-post" data-kind="post">▧ Photo / Post</button><button class="tool-btn" data-action="create-post" data-kind="reel">▶ Reel</button><button class="tool-btn" data-action="create-event">□ Event</button><button class="tool-btn" data-action="create-story">◉ Story</button></div></section>
-  <div class="feed-filter">${[['all','Community'],['following','Following'],['art','Art & Ideas']].map(([k,l])=>`<button type="button" class="filter-chip ${state.feedFilter===k?'active':''}" data-action="feed-filter" data-filter="${k}">${l}</button>`).join('')}</div>
-  <div id="feedList">${posts.length?posts.map(renderPostCard).join(''):`<div class="empty">Your feed is quiet. Follow artists, join groups, or create the first post.</div>`}</div>`;
-}
 function renderPostCard(p){
   const a=userById(p.authorId),mine=a.id===me().id,reacted=Object.entries(p.reactions||{}).find(([,ids])=>ids.includes(me().id))?.[0]||'';const saved=p.savedBy?.includes(me().id);
   return `<article class="post-card" data-post-id="${esc(p.id)}">
-    <header class="post-head"><button class="menu-btn" data-action="open-profile" data-user-id="${esc(a.id)}" aria-label="Open ${esc(a.name)} profile">${avatarHTML(a,'small-avatar')}</button><div class="grow"><button class="post-author author-link" data-action="open-profile" data-user-id="${esc(a.id)}">${esc(a.name)} ${a.verified?'<span class="verified" title="Verified">◆</span>':''}</button><div class="post-meta">@${esc(a.handle)} · ${formatTime(p.createdAt)}${p.editedAt?' · edited':''} · ${esc(audienceLabel(p))}</div></div><button class="menu-btn post-menu" data-action="post-menu" data-id="${esc(p.id)}" aria-label="Post options">•••</button></header>
+    <header class="post-head"><button class="menu-btn" data-action="open-profile" data-user-id="${esc(a.id)}" aria-label="Open ${esc(a.name)} profile">${avatarHTML(a,'small-avatar')}</button><div class="grow"><button class="post-author author-link" data-action="open-profile" data-user-id="${esc(a.id)}">${esc(a.name)} ${isSample("users",a)?'<span class="badge">Sample profile</span>':""}</button><div class="post-meta">@${esc(a.handle)} · <span data-relative-time="${esc(p.createdAt)}">${formatTime(p.createdAt)}</span>${p.editedAt?' · edited':''} · ${esc(audienceLabel(p))} · ${esc(localRecordLabel("posts",p))}</div></div><button class="menu-btn post-menu" data-action="post-menu" data-id="${esc(p.id)}" aria-label="Post options">•••</button></header>
     ${p.location?`<div class="post-location">⌖ ${esc(p.location)}</div>`:''}
     ${p.text?`<div class="post-text">${textWithTags(p.text)}</div>`:''}
     ${p.media?.length?renderMediaGrid(p.media):''}
-    <div class="post-stats"><span>${reactionTotal(p)} reactions</span><span>${commentTotal(p)} comments${(p.shareCount||0)?` · ${p.shareCount} shares`:''}</span></div>
+    <div class="post-stats"><span>${reactionTotal(p)} reactions</span><span>${commentTotal(p)} comments${(p.shareCount||0)?` · ${p.shareCount} share actions`:''}</span></div>
     <div class="post-actions"><button class="post-action ${reacted?'active':''}" data-action="quick-like" data-id="${esc(p.id)}"><span>♡</span> <span class="action-label">React</span></button><button class="post-action" data-action="comments" data-id="${esc(p.id)}"><span>◌</span> <span class="action-label">Comment</span></button><button class="post-action" data-action="share" data-id="${esc(p.id)}"><span>↗</span> <span class="action-label">Share</span></button><button class="post-action ${saved?'active':''}" data-action="save-post" data-id="${esc(p.id)}"><span>${saved?'◆':'◇'}</span> <span class="action-label">Save</span></button></div>
     <div class="reaction-bar">${[['like','👍'],['love','❤️'],['fire','🔥'],['applause','👏']].map(([k,e])=>`<button class="reaction-btn ${(p.reactions?.[k]||[]).includes(me().id)?'active':''}" data-action="reaction" data-reaction="${k}" data-id="${esc(p.id)}">${e} ${(p.reactions?.[k]||[]).length||''}</button>`).join('')}</div>
   </article>`;
@@ -2263,16 +2271,16 @@ function renderDiscover(){
   const events=visibleEvents().filter(event=>!query||`${event.title} ${event.description} ${event.location}`.toLowerCase().includes(query));
   return `<div class="section-head"><div><span class="section-kicker">Creative discovery</span><h2>Explore Bazaar Art</h2></div><button class="soft-btn" data-action="search-focus">${rawQuery?"Refine search":"Search"}</button></div>
     ${people.length?`<section class="section-card" style="margin-bottom:14px"><h3 style="margin-top:0">Artists</h3><div class="grid-2">${people.slice(0,6).map(renderPersonCard).join("")}</div></section>`:""}
-    ${groups.length?`<section class="section-card" style="margin-bottom:14px"><h3 style="margin-top:0">Groups</h3><div class="grid-2">${groups.slice(0,4).map(group=>`<button class="soft-btn" data-action="group-feed" data-id="${esc(group.id)}">${esc(group.name)} · ${group.memberIds.length} members</button>`).join("")}</div></section>`:""}
-    ${events.length?`<section class="section-card" style="margin-bottom:14px"><h3 style="margin-top:0">Events</h3><div class="management-list">${events.slice(0,4).map(event=>`<button class="soft-btn" data-action="open-event" data-id="${esc(event.id)}">${esc(event.title)} · ${formatDate(event.startAt)}</button>`).join("")}</div></section>`:""}
+    ${groups.length?`<section class="section-card" style="margin-bottom:14px"><h3 style="margin-top:0">Groups</h3><div class="grid-2">${groups.slice(0,4).map(group=>`<button class="soft-btn" data-action="group-feed" data-id="${esc(group.id)}">${esc(group.name)}${sampleSuffix("groups",group)} · ${group.memberIds.length} members</button>`).join("")}</div></section>`:""}
+    ${events.length?`<section class="section-card" style="margin-bottom:14px"><h3 style="margin-top:0">Events</h3><div class="management-list">${events.slice(0,4).map(event=>`<button class="soft-btn" data-action="open-event" data-id="${esc(event.id)}">${esc(event.title)}${sampleSuffix("events",event)} · ${formatDate(event.startAt)}</button>`).join("")}</div></section>`:""}
     <div class="discover-grid">${posts.length?posts.map(renderDiscoverTile).join(""):`<div class="empty">No discoveries match your search.</div>`}</div>`;
 }
 function renderPersonCard(user){
   const current=hasMember()?me():null;const following=Boolean(current?.following.includes(user.id));const requested=Boolean(current&&pendingFollowRequest(current.id,user.id));
-  return `<div class="person-row"><button type="button" class="profile-open" data-action="open-profile" data-user-id="${esc(user.id)}" aria-label="Open ${esc(user.name)} profile">${avatarHTML(user)}</button><div class="grow"><button type="button" class="author-link" data-action="open-profile" data-user-id="${esc(user.id)}"><strong>${esc(user.name)} ${user.verified?'<span class="verified">◆</span>':""}</strong></button><div class="small muted">@${esc(user.handle)}${user.privateProfile?" · Private":""}</div></div><button type="button" class="soft-btn" data-action="follow" data-user-id="${esc(user.id)}">${following?"Following":requested?"Requested":"Follow"}</button></div>`;
+  return `<div class="person-row"><button type="button" class="profile-open" data-action="open-profile" data-user-id="${esc(user.id)}" aria-label="Open ${esc(user.name)} profile">${avatarHTML(user)}</button><div class="grow"><button type="button" class="author-link" data-action="open-profile" data-user-id="${esc(user.id)}"><strong>${esc(user.name)} ${isSample("users",user)?'<span class="badge">Sample profile</span>':""}</strong></button><div class="small muted">@${esc(user.handle)}${user.privateProfile?" · Private":""}</div></div><button type="button" class="soft-btn" data-action="follow" data-user-id="${esc(user.id)}">${following?"Following":requested?"Requested":"Follow"}</button></div>`;
 }
 function renderDiscoverTile(p){const media=p.media?.[0],author=userById(p.authorId);return `<article class="discover-tile" data-post-id="${esc(p.id)}">
-  <header class="discover-card-head"><button class="discover-author" data-action="open-profile" data-user-id="${esc(p.authorId)}">${avatarHTML(author,'small-avatar')}<span>${esc(author.name)}</span></button></header>
+  <header class="discover-card-head"><button class="discover-author" data-action="open-profile" data-user-id="${esc(p.authorId)}">${avatarHTML(author,'small-avatar')}<span>${esc(author.name)} · ${esc(localRecordLabel("posts",p))}</span></button></header>
   ${media?`<button class="discover-media-button" data-action="open-media" data-media-id="${esc(media.id)}"><span class="media-frame" data-inline-media="${esc(media.id)}"><span class="media-loading">Loading…</span></span></button>`:""}
   ${p.text?`<div class="discover-copy" tabindex="0" aria-label="Post text">${textWithTags(p.text)}</div>`:""}
   <footer class="discover-card-actions" aria-label="Post actions">
@@ -2283,15 +2291,15 @@ function renderDiscoverTile(p){const media=p.media?.[0],author=userById(p.author
   </footer></article>`}
 
 function renderReels(){const reels=visiblePosts().filter(p=>p.type==='reel'||p.media?.some(m=>safeText(m.type).startsWith('video/')));return `<div class="section-head"><h2>Reels</h2><button class="primary-btn" data-action="create-post" data-kind="reel">Create reel</button></div><div class="reels-list">${reels.length?reels.map(renderReel).join(''):`<div class="empty">No reels yet. Upload a short video or publish a visual motion study.</div>`}</div>`}
-function renderReel(p){const author=userById(p.authorId),media=(p.media||[]).find(item=>safeText(item.type).startsWith('video/')||item.type==='image/gif')||p.media?.[0];const liked=(p.reactions?.like||[]).includes(me().id);const saved=p.savedBy?.includes(me().id);return `<article class="reel-card" data-post-id="${esc(p.id)}"><div class="reel-media">${media?`<div data-inline-media="${esc(media.id)}" style="height:100%"><span class="media-loading">Loading reel…</span></div>`:`<div class="reel-fallback">${esc(p.text||'Bazaar Art Reel')}</div>`}</div><div class="reel-gradient"></div><div class="reel-info"><button type="button" class="discover-author" data-action="open-profile" data-user-id="${esc(author.id)}">${esc(author.name)}</button><p>${textWithTags(p.text)}</p><span class="small">${esc(p.location||'333 Network')}</span></div><div class="reel-actions"><button type="button" class="reel-action ${liked?'active':''}" data-action="quick-like" data-id="${esc(p.id)}" aria-label="React to reel">${liked?'♥':'♡'}<small>${reactionTotal(p)}</small></button><button type="button" class="reel-action" data-action="comments" data-id="${esc(p.id)}" aria-label="Open comments">◌<small>${commentTotal(p)}</small></button><button type="button" class="reel-action" data-action="share" data-id="${esc(p.id)}" aria-label="Share reel">↗</button><button type="button" class="reel-action ${saved?'active':''}" data-action="save-post" data-id="${esc(p.id)}" aria-label="${saved?'Remove from saved':'Save reel'}">${saved?'◆':'◇'}</button></div></article>`}
+function renderReel(p){const author=userById(p.authorId),media=(p.media||[]).find(item=>safeText(item.type).startsWith('video/')||item.type==='image/gif')||p.media?.[0];const liked=(p.reactions?.like||[]).includes(me().id);const saved=p.savedBy?.includes(me().id);return `<article class="reel-card" data-post-id="${esc(p.id)}"><div class="reel-media">${media?`<div data-inline-media="${esc(media.id)}" style="height:100%"><span class="media-loading">Loading reel…</span></div>`:`<div class="reel-fallback">${esc(p.text||'Bazaar Art Reel')}</div>`}</div><div class="reel-gradient"></div><div class="reel-info"><button type="button" class="discover-author" data-action="open-profile" data-user-id="${esc(author.id)}">${esc(author.name)} · ${esc(localRecordLabel("posts",p))}</button><p>${textWithTags(p.text)}</p><span class="small">${esc(p.location||'333 Network')}</span></div><div class="reel-actions"><button type="button" class="reel-action ${liked?'active':''}" data-action="quick-like" data-id="${esc(p.id)}" aria-label="React to reel">${liked?'♥':'♡'}<small>${reactionTotal(p)}</small></button><button type="button" class="reel-action" data-action="comments" data-id="${esc(p.id)}" aria-label="Open comments">◌<small>${commentTotal(p)}</small></button><button type="button" class="reel-action" data-action="share" data-id="${esc(p.id)}" aria-label="Share reel">↗</button><button type="button" class="reel-action ${saved?'active':''}" data-action="save-post" data-id="${esc(p.id)}" aria-label="${saved?'Remove from saved':'Save reel'}">${saved?'◆':'◇'}</button></div></article>`}
 
 function renderGroups(){
   const groups=visibleGroups();
-  return `<div class="section-head"><div><span class="section-kicker">Creative circles</span><h2>Groups</h2></div><button class="primary-btn" data-action="create-group">Create group</button></div><div class="grid-2">${groups.length?groups.map(group=>{const joined=hasMember()&&group.memberIds.includes(me().id),owner=hasMember()&&group.ownerId===me().id;return `<article class="group-card"><div class="group-cover"></div>${avatarHTML(userById(group.ownerId),"large")}<h3>${esc(group.name)}</h3><div class="small muted">${esc(group.privacy)} · ${group.memberIds.length} members</div><p>${esc(group.description)}</p><div class="card-actions"><button class="${joined?'soft-btn':'primary-btn'}" data-action="group-membership" data-id="${esc(group.id)}">${owner?'Manage':joined?'Leave group':'Join group'}</button><button class="soft-btn" data-action="group-feed" data-id="${esc(group.id)}">View group</button></div></article>`}).join(""):`<div class="empty">No groups are available in this workspace yet.</div>`}</div>`;
+  return `<div class="section-head"><div><span class="section-kicker">Creative circles</span><h2>Groups</h2></div><button class="primary-btn" data-action="create-group">Create group</button></div><div class="grid-2">${groups.length?groups.map(group=>{const joined=hasMember()&&group.memberIds.includes(me().id),owner=hasMember()&&group.ownerId===me().id;return `<article class="group-card"><div class="group-cover"></div>${avatarHTML(userById(group.ownerId),"large")}<h3>${esc(group.name)}${sampleSuffix("groups",group)}</h3><div class="small muted">${esc(group.privacy)} · ${group.memberIds.length} members</div><p>${esc(group.description)}</p><div class="card-actions"><button class="${joined?'soft-btn':'primary-btn'}" data-action="group-membership" data-id="${esc(group.id)}">${owner?'Manage':joined?'Leave group':'Join group'}</button><button class="soft-btn" data-action="group-feed" data-id="${esc(group.id)}">View group</button></div></article>`}).join(""):`<div class="empty">No groups are available in this workspace yet.</div>`}</div>`;
 }
 function renderEventCard(event){
   const date=new Date(event.startAt),going=hasMember()&&event.goingIds.includes(me().id),interested=hasMember()&&event.interestedIds.includes(me().id),owner=hasMember()&&event.hostId===me().id,past=event.startAt<now();
-  return `<article class="event-card"><div class="event-row"><div class="event-date"><span class="tiny">${date.toLocaleDateString(undefined,{month:"short"}).toUpperCase()}</span><strong>${date.getDate()}</strong></div><div class="grow"><strong>${esc(event.title)}</strong><div class="small muted">${formatDate(event.startAt)} · ${esc(event.location||"Location to be announced")}</div><p>${esc(event.description)}</p><div class="small muted">Hosted by ${esc(userById(event.hostId).name)} · ${event.goingIds.length}/${event.capacity} going · ${esc(event.visibility)}</div><span class="event-status ${past?'past':''}">${past?"Past event":"Upcoming"}</span></div></div><div class="card-actions">${!past?`<button class="${going?'primary-btn':'soft-btn'}" data-action="rsvp" data-status="going" data-id="${esc(event.id)}">${going?'Going ✓':'Going'}</button><button class="${interested?'primary-btn':'soft-btn'}" data-action="rsvp" data-status="interested" data-id="${esc(event.id)}">${interested?'Interested ✓':'Interested'}</button>`:""}<button class="soft-btn" data-action="open-event" data-id="${esc(event.id)}">Details</button><button class="soft-btn" data-action="share-event" data-id="${esc(event.id)}">Share</button>${owner?`<button class="soft-btn" data-action="edit-event" data-id="${esc(event.id)}">Edit</button>`:""}</div></article>`;
+  return `<article class="event-card"><div class="event-row"><div class="event-date"><span class="tiny">${date.toLocaleDateString(undefined,{month:"short"}).toUpperCase()}</span><strong>${date.getDate()}</strong></div><div class="grow"><strong>${esc(event.title)}${sampleSuffix("events",event)}</strong><div class="small muted">${formatDate(event.startAt)} · ${esc(event.location||"Location to be announced")}</div><p>${esc(event.description)}</p><div class="small muted">Hosted by ${esc(userById(event.hostId).name)} · ${event.goingIds.length}/${event.capacity} going · ${esc(event.visibility)}</div><span class="event-status ${past?'past':''}">${past?"Past event":"Upcoming"}</span></div></div><div class="card-actions">${!past?`<button class="${going?'primary-btn':'soft-btn'}" data-action="rsvp" data-status="going" data-id="${esc(event.id)}">${going?'Going ✓':'Going'}</button><button class="${interested?'primary-btn':'soft-btn'}" data-action="rsvp" data-status="interested" data-id="${esc(event.id)}">${interested?'Interested ✓':'Interested'}</button>`:""}<button class="soft-btn" data-action="open-event" data-id="${esc(event.id)}">Details</button><button class="soft-btn" data-action="share-event" data-id="${esc(event.id)}">Share</button>${owner?`<button class="soft-btn" data-action="edit-event" data-id="${esc(event.id)}">Edit</button>`:""}</div></article>`;
 }
 function renderEvents(){
   const events=visibleEvents().slice().sort((a,b)=>a.startAt-b.startAt);const upcoming=events.filter(event=>event.startAt>=now()),past=events.filter(event=>event.startAt<now()).reverse();
@@ -2311,15 +2319,7 @@ function renderProfile(){
   const user=me();let posts=visiblePosts().filter(post=>post.authorId===user.id);
   if(state.profileTab==="reels")posts=posts.filter(post=>post.type==="reel");
   if(state.profileTab==="saved")posts=visiblePosts().filter(post=>post.savedBy?.includes(user.id));
-  return `<div class="profile-cover"></div><section class="profile-header"><div class="profile-top">${avatarHTML(user,"large")}<div class="profile-actions"><button class="soft-btn" data-action="edit-profile">Edit profile</button><button class="soft-btn" data-action="profile-menu">Settings</button></div></div><h2>${esc(user.name)} ${user.verified?'<span class="verified">◆</span>':""}</h2><div class="profile-handle">@${esc(user.handle)}${user.number333?` · ${esc(user.number333)}`:""}</div><div class="profile-bio">${esc(user.bio)}</div><div class="small muted">${esc(user.location||"")} ${user.website?`· <a href="${esc(validHttpUrl(user.website))}" target="_blank" rel="noopener noreferrer">${esc(user.website)}</a>`:""}</div><div class="profile-stats"><span><strong>${state.posts.filter(post=>post.authorId===user.id).length}</strong> posts</span><button data-action="show-followers" data-user-id="${esc(user.id)}"><strong>${user.followers.length}</strong> followers</button><button data-action="show-following" data-user-id="${esc(user.id)}"><strong>${user.following.length}</strong> following</button><span class="badge">${user.participation?"Feed participation on":"Browse-only mode"}</span>${user.privateProfile?'<span class="badge">Private profile</span>':""}</div></section><div class="profile-tabs">${[["posts","Posts"],["reels","Reels"],["saved","Saved"]].map(([key,label])=>`<button class="profile-tab ${state.profileTab===key?'active':''}" data-action="profile-tab" data-tab="${key}">${label}</button>`).join("")}</div>${posts.length?posts.map(renderPostCard).join(""):`<div class="empty">Nothing in this section yet.</div>`}`;
-}
-
-function renderRightRail(){
-  const rail=$("#rightRail"),tags={};visiblePosts().forEach(post=>(post.tags||[]).forEach(tag=>tags[tag]=(tags[tag]||0)+1));
-  const trends=Object.entries(tags).sort((a,b)=>b[1]-a[1]).slice(0,5);
-  const suggestions=visibleUsers().filter(user=>!me().following.includes(user.id)).slice(0,4);
-  const soon=visibleEvents().filter(event=>event.startAt>now()).sort((a,b)=>a.startAt-b.startAt).slice(0,3);
-  rail.innerHTML=`<section class="rail-card network-card"><span class="section-kicker">Connected tools</span><h3>333 Network</h3><div class="rail-sub">Bazaar Art Live is the community feed. HOLLO supports direct contact, while KANSEE supports meeting rooms.</div><div class="status-pill"><span class="status-dot"></span>Local-first studio</div><div class="card-actions"><a class="soft-btn" href="./HOLLO_333_direct_connect_index.html">Open HOLLO</a><a class="soft-btn" href="./KANSEE_333_meeting_rooms_index.html">Open KANSEE</a><a class="soft-btn" href="./EVen_mail_index.html">E=Ven Mail</a><a class="soft-btn" href="https://buy.stripe.com/7sY9AU9Nv6G02jj3En4AU0r" target="_blank" rel="noopener noreferrer">Support 333</a></div></section><section class="rail-card"><h3>Trending</h3>${trends.length?trends.map(([tag,count])=>`<button class="trend-row" data-action="search-tag" data-tag="${esc(tag)}" style="width:100%;border:0;background:transparent;color:inherit;text-align:left"><div class="grow"><strong>#${esc(tag)}</strong><div class="small muted">${count} posts</div></div><span>›</span></button>`).join(""):'<div class="small muted">Trends will grow with the feed.</div>'}</section><section class="rail-card"><h3>Artists to discover</h3>${suggestions.length?suggestions.map(renderPersonCard).join(""):'<div class="small muted">You have discovered everyone in this local workspace.</div>'}</section><section class="rail-card"><h3>Coming up</h3>${soon.length?soon.map(event=>`<button class="event-mini" data-action="open-event" data-id="${esc(event.id)}" style="width:100%;border:0;background:transparent;color:inherit;text-align:left"><div class="grow"><strong>${esc(event.title)}</strong><div class="small muted">${formatDate(event.startAt)}</div></div></button>`).join(""):'<div class="small muted">No upcoming events.</div>'}</section>`;hydrateAvatars(rail);
+  return `<div class="profile-cover"></div><section class="profile-header"><div class="profile-top">${avatarHTML(user,"large")}<div class="profile-actions"><button class="soft-btn" data-action="edit-profile">Edit profile</button><button class="soft-btn" data-action="profile-menu">Settings</button></div></div><h2>${esc(user.name)} ${isSample("users",user)?'<span class="badge">Sample profile</span>':""}</h2><div class="profile-handle">@${esc(user.handle)}${user.number333?` · ${esc(user.number333)}`:""}</div><div class="profile-bio">${esc(user.bio)}</div><div class="small muted">${esc(user.location||"")} ${user.website?`· <a href="${esc(validHttpUrl(user.website))}" target="_blank" rel="noopener noreferrer">${esc(user.website)}</a>`:""}</div><div class="profile-stats"><span><strong>${state.posts.filter(post=>post.authorId===user.id).length}</strong> posts</span><button data-action="show-followers" data-user-id="${esc(user.id)}"><strong>${user.followers.length}</strong> followers</button><button data-action="show-following" data-user-id="${esc(user.id)}"><strong>${user.following.length}</strong> following</button><span class="badge">${user.participation?"Feed participation on":"Browse-only mode"}</span>${user.privateProfile?'<span class="badge">Private profile</span>':""}</div></section><div class="profile-tabs">${[["posts","Posts"],["reels","Reels"],["saved","Saved"]].map(([key,label])=>`<button class="profile-tab ${state.profileTab===key?'active':''}" data-action="profile-tab" data-tab="${key}">${label}</button>`).join("")}</div>${posts.length?posts.map(renderPostCard).join(""):`<div class="empty">Nothing in this section yet.</div>`}`;
 }
 
 let reelObserver=null;
@@ -2370,7 +2370,7 @@ function openComposer(kind="post",options={}){
   const current=requireParticipation("publish");if(!current)return;
   pendingMedia=[];const groups=state.groups.filter(group=>group.memberIds.includes(current.id));
   const groupOptions=groups.map(group=>`<option value="${esc(group.id)}">${esc(group.name)}</option>`).join("");
-  modal(kind==="reel"?"Create reel":"Create post",`<div class="form-grid"><div class="field"><label for="postText">Caption or post</label><textarea id="postText" maxlength="5000" placeholder="What would you like to share?"></textarea><div class="helper"><span id="postCount">0</span>/5000</div></div><div class="form-grid two"><div class="field"><label for="postAudience">Audience</label><select id="postAudience"><option value="public">Public</option><option value="followers">Followers</option>${groups.length?'<option value="group">A group</option>':""}<option value="private">Only me</option></select></div><div class="field" id="postGroupField" hidden><label for="postGroup">Group</label><select id="postGroup">${groupOptions}</select></div></div><div class="form-grid two"><div class="field"><label for="postLocation">Location (optional)</label><input id="postLocation" maxlength="100"></div><div class="field"><label for="postTags">Tags</label><input id="postTags" maxlength="240" placeholder="art, studio, community"></div></div><div class="field"><label for="postMedia">${kind==="reel"?"Video, GIF, or image":"Up to three photos or short videos"}</label><input id="postMedia" type="file" accept="image/*,video/*" multiple><div class="helper">Images are resized when appropriate. Videos are limited to 25 MB each and remain on this device until a backend is connected.</div><div class="preview-strip" id="postMediaPreview"></div></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="publishPostBtn" type="button">Publish</button>`);
+  modal(kind==="reel"?"Create reel":"Create post",`<div class="form-grid"><div class="field"><label for="postText">Caption or post</label><textarea id="postText" maxlength="5000" placeholder="What would you like to share?"></textarea><div class="helper"><span id="postCount">0</span>/5000</div></div><div class="form-grid two"><div class="field"><label for="postAudience">Audience</label><select id="postAudience"><option value="public">Public in this workspace</option><option value="followers">Local followers</option>${groups.length?'<option value="group">A group</option>':""}<option value="private">Only me</option></select></div><div class="field" id="postGroupField" hidden><label for="postGroup">Group</label><select id="postGroup">${groupOptions}</select></div></div><div class="form-grid two"><div class="field"><label for="postLocation">Location (optional)</label><input id="postLocation" maxlength="100"></div><div class="field"><label for="postTags">Tags</label><input id="postTags" maxlength="240" placeholder="art, studio, community"></div></div><div class="field"><label for="postMedia">${kind==="reel"?"Video, GIF, or image":"Up to three photos or short videos"}</label><input id="postMedia" type="file" accept="image/*,video/*" multiple><div class="helper">Images are resized when appropriate. Videos are limited to 25 MB each and remain on this device until a backend is connected.</div><div class="preview-strip" id="postMediaPreview"></div></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="publishPostBtn" type="button">Save post locally</button>`);
   $("#postText").addEventListener("input",event=>$("#postCount").textContent=event.target.value.length);
   $("#postAudience").addEventListener("change",event=>$("#postGroupField").hidden=event.target.value!=="group");
   $("#postMedia").addEventListener("change",event=>prepareMediaFiles(Array.from(event.target.files),kind));
@@ -2419,7 +2419,7 @@ async function publishPost(kind){
   const text=$("#postText").value.trim();if(text&&!BazaarCompositionSafety.confirm(text))return;if(!text&&!pendingMedia.length){toast("Add a caption or media before publishing.","error");return}
   const audience=$("#postAudience").value;const groupId=audience==="group"?$("#postGroup")?.value:null;
   if(audience==="group"&&!state.groups.some(group=>group.id===groupId&&group.memberIds.includes(current.id))){toast("Choose a group you belong to.","error");return}
-  const button=$("#publishPostBtn");button.disabled=true;button.textContent="Publishing…";const media=[];const beforeWrite=observedWorkspaceRaw;
+  const button=$("#publishPostBtn");button.disabled=true;button.textContent="Saving…";const media=[];const beforeWrite=observedWorkspaceRaw;
   try{
     assertWorkspaceUnchanged(beforeWrite);
     for(const item of pendingMedia){await MediaDB.put(item);media.push({id:item.id,type:item.type,name:item.name})}
@@ -2427,7 +2427,7 @@ async function publishPost(kind){
     const typedTags=$("#postTags").value.split(",").map(tag=>tag.trim().replace(/^#/,"").replace(/[^\p{L}\p{N}_-]/gu,"")).filter(Boolean);
     const post={id:uid("p"),authorId:current.id,type:kind,text,createdAt:now(),editedAt:null,audience,groupId,location:$("#postLocation").value.trim(),tags:Array.from(new Set([...tagsFromText(text),...typedTags])).slice(0,12),media,reactions:{like:[],love:[],fire:[],applause:[]},comments:[],savedBy:[],hiddenBy:[],reportedBy:[],shareCount:0};
     state.posts.unshift(post);persist();
-  }catch(error){button.disabled=false;button.textContent="Publish";if(!(error instanceof WorkspaceWriteError))toast("The post could not be saved. Prepared media is retained.","error");return}
+  }catch(error){button.disabled=false;button.textContent="Save post locally";if(!(error instanceof WorkspaceWriteError))toast("The post could not be saved. Prepared media is retained.","error");return}
   closeModal();setView(kind==="reel"?"reels":"home");toast("Saved on this device.","success");
 }
 
@@ -2436,14 +2436,14 @@ function renderComments(post){const visible=(post.comments||[]).filter(comment=>
 function addComment(id){const current=requireParticipation('comment');if(!current)return;const input=$('#commentInput'),text=input.value.trim();if(!text)return;if(!BazaarCompositionSafety.confirm(text))return;const post=postById(id);if(!post)return;if(isBlocked(post.authorId)||isMuted(post.authorId)){toast('You cannot comment on a hidden or blocked account in this workspace.','error');return}post.comments=post.comments||[];post.comments.push({id:uid('c'),authorId:current.id,text,createdAt:now()});persist();if(post.authorId!==current.id)addNotification(`${current.name} commented on your post.`,'comment',post.authorId,{postId:post.id});$('#commentList').innerHTML=renderComments(post);hydrateAvatars($('#commentList'));input.value='';renderView();renderRightRail()}
 
 function openStory(id){
-  const story=state.stories.find(item=>item.id===id);if(!story)return;
+  const story=state.stories.find(item=>item.id===id);if(!story||story.expiresAt<=now()||isBlocked(story.userId)||isMuted(story.userId)||!canViewPrivateProfile(userById(story.userId)))return;
   const user=userById(story.userId);story.viewedBy=Array.isArray(story.viewedBy)?story.viewedBy:[];if(hasMember()&&!story.viewedBy.includes(me().id))story.viewedBy.push(me().id);persist();
   const items=story.items?.length?story.items:[{id:uid("legacyStory"),title:story.title,mediaId:story.mediaId,createdAt:story.createdAt}];let index=0;
-  modal(`${user.name} · Story`,`<div class="story-viewer"><button class="story-nav story-prev" type="button" aria-label="Previous story slide">‹</button><div id="storySlide"></div><button class="story-nav story-next" type="button" aria-label="Next story slide">›</button><div class="story-dots" id="storyDots"></div></div>`,hasMember()&&story.userId===me().id?`<button class="danger-btn" data-action="delete-story" data-id="${esc(story.id)}">Delete My Story</button>`:"",true);
+  modal(`${user.name} · Story${sampleSuffix("stories",story)}`,`<div class="story-viewer"><button class="story-nav story-prev" type="button" aria-label="Previous story slide">‹</button><div id="storySlide"></div><button class="story-nav story-next" type="button" aria-label="Next story slide">›</button><div class="story-dots" id="storyDots"></div></div>`,hasMember()&&story.userId===me().id?`<button class="danger-btn" data-action="delete-story" data-id="${esc(story.id)}">Delete My Story</button>`:"",true);
   async function renderSlide(){const item=items[index],host=$("#storySlide");host.innerHTML=`<div class="story-slide"><div class="story-caption">${esc(item.title||story.title||"Story")}</div>${item.mediaId?`<div data-inline-media="${esc(item.mediaId)}"><span class="media-loading">Loading story…</span></div>`:`<div class="story-text-fallback">✨ ${esc(item.title||story.title||"Story")}</div>`}</div>`;$("#storyDots").innerHTML=items.map((_,itemIndex)=>`<span class="${itemIndex===index?'active':''}"></span>`).join("");await hydrateMedia(host)}
   $(".story-prev").onclick=()=>{index=(index-1+items.length)%items.length;renderSlide()};$(".story-next").onclick=()=>{index=(index+1)%items.length;renderSlide()};renderSlide();
 }
-function openCreateStory(){if(!requireParticipation("share a story"))return;pendingMedia=[];modal('Create story',`<div class="form-grid"><div class="field"><label for="storyTitle">Story caption</label><input id="storyTitle" maxlength="160" placeholder="What is happening?"></div><div class="field"><label for="storyMedia">Photo or short video</label><input id="storyMedia" type="file" accept="image/*,video/*" multiple><div class="preview-strip" id="postMediaPreview"></div></div><div class="field"><label for="storyHours">Visible for</label><select id="storyHours"><option value="24">24 hours</option><option value="12">12 hours</option><option value="6">6 hours</option></select></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="publishStoryBtn" type="button">Share story</button>`);$('#storyMedia').addEventListener('change',e=>prepareStoryMedia(Array.from(e.target.files)));$('#publishStoryBtn').addEventListener('click',publishStory)}
+function openCreateStory(){if(!requireParticipation("share a story"))return;pendingMedia=[];modal('Create story',`<div class="form-grid"><div class="field"><label for="storyTitle">Story caption</label><input id="storyTitle" maxlength="160" placeholder="What is happening?"></div><div class="field"><label for="storyMedia">Photo or short video</label><input id="storyMedia" type="file" accept="image/*,video/*" multiple><div class="preview-strip" id="postMediaPreview"></div></div><div class="field"><label for="storyHours">Visible for</label><select id="storyHours"><option value="24">24 hours</option><option value="12">12 hours</option><option value="6">6 hours</option></select></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="publishStoryBtn" type="button">Save story locally</button>`);$('#storyMedia').addEventListener('change',e=>prepareStoryMedia(Array.from(e.target.files)));$('#publishStoryBtn').addEventListener('click',publishStory)}
 
 async function prepareStoryMedia(files){
   const accepted=[];
@@ -2464,7 +2464,7 @@ async function preserveAnimatedImage(file){
 
 async function publishStory(){
   const current=requireParticipation("share a story");if(!current)return;const title=$("#storyTitle").value.trim();if(!title&&!pendingMedia.length){toast("Add a caption or media.","error");return}
-  const button=$("#publishStoryBtn");button.disabled=true;button.textContent="Sharing…";const items=[];const beforeWrite=observedWorkspaceRaw;
+  const button=$("#publishStoryBtn");button.disabled=true;button.textContent="Saving…";const items=[];const beforeWrite=observedWorkspaceRaw;
   try{
     assertWorkspaceUnchanged(beforeWrite);
     for(const media of pendingMedia){await MediaDB.put(media);items.push({id:uid("si"),title:title||media.name||"Story",mediaId:media.id,createdAt:now()})}
@@ -2474,7 +2474,7 @@ async function publishStory(){
     if(existing){existing.items=Array.isArray(existing.items)?existing.items:[];existing.items.push(...items);existing.title=title||existing.title;existing.createdAt=now();existing.expiresAt=now()+hours*3600000;existing.viewedBy=[]}
     else state.stories.unshift({id:uid("s"),userId:current.id,title:title||"New story",createdAt:now(),expiresAt:now()+hours*3600000,items,viewedBy:[]});
     persist();
-  }catch(error){button.disabled=false;button.textContent="Share story";if(!(error instanceof WorkspaceWriteError))toast("The story could not be saved. Prepared media is retained.","error");return}
+  }catch(error){button.disabled=false;button.textContent="Save story locally";if(!(error instanceof WorkspaceWriteError))toast("The story could not be saved. Prepared media is retained.","error");return}
   closeModal();setView("home");toast("Story saved on this device.","success");
 }
 async function deleteStory(id){
@@ -2497,22 +2497,23 @@ function reportPost(id,reason,details,hideAfter){
   state.reports.push({id:uid("r"),postId:id,reporterId:current.id,reason:safeText(reason).slice(0,120),details:safeText(details).slice(0,1000),createdAt:now(),status:"local-only"});post.reportedBy=Array.from(new Set([...(post.reportedBy||[]),current.id]));if(hideAfter)post.hiddenBy=Array.from(new Set([...(post.hiddenBy||[]),current.id]));persist();closeModal();renderView();toast("Report saved on this device only. No moderator was notified.","success");
 }
 
-function copyText(text,message='Copied'){
-  return (async()=>{
-    try{await navigator.clipboard.writeText(text)}
-    catch{
-      const area=document.createElement('textarea');area.value=text;area.style.position='fixed';area.style.opacity='0';document.body.appendChild(area);area.select();document.execCommand('copy');area.remove();
-    }
-    toast(message,'success');
-  })();
+async function copyText(text,message="Copied"){
+  try{await navigator.clipboard.writeText(text);toast(message,"success");return true}catch{}
+  let area;
+  try{
+    area=document.createElement("textarea");area.value=text;area.style.position="fixed";area.style.opacity="0";
+    document.body.appendChild(area);area.select();
+    if(document.execCommand("copy")!==true)throw new Error("Copy was not confirmed");
+    toast(message,"success");return true;
+  }catch{toast("Text could not be copied.","error");return false}
+  finally{area?.remove()}
 }
 
 async function shareData(data,fallbackText){
   if(navigator.share){
-    try{await navigator.share(data);return true}catch(error){if(error?.name==='AbortError')return false}
+    try{await navigator.share(data);return true}catch(error){if(error?.name==="AbortError")return false}
   }
-  await copyText(fallbackText||[data.title,data.text,data.url].filter(Boolean).join('\n'),'Share text copied');
-  return true;
+  return copyText(fallbackText||[data.title,data.text,data.url].filter(Boolean).join("\n"),"Share text copied");
 }
 
 function openMedia(id){
@@ -2529,14 +2530,14 @@ function openPublicProfile(userId){
   if(isBlocked(userId)){toast('This account is blocked in your local workspace.','error');return}
   const user=userById(userId);if(user.id==="unknown")return;const current=hasMember()?me():null;const following=Boolean(current?.following?.includes(user.id));const requested=Boolean(current&&pendingFollowRequest(current.id,user.id));const allowed=canViewPrivateProfile(user);
   const posts=allowed?visiblePosts().filter(post=>post.authorId===user.id):[];
-  modal(user.name,`<section class="profile-header" style="margin:0"><div class="profile-top">${avatarHTML(user,"large")}<div class="grow"><h2>${esc(user.name)} ${user.verified?'<span class="verified">◆</span>':""}</h2><div class="profile-handle">@${esc(user.handle)}${allowed&&user.number333?` · ${esc(user.number333)}`:""}</div></div></div>${allowed?`<div class="profile-bio">${esc(user.bio||"No biography yet.")}</div><div class="small muted">${esc(user.location||"")}</div><div class="profile-stats"><span><strong>${posts.length}</strong> posts</span><button data-action="show-followers" data-user-id="${esc(user.id)}"><strong>${user.followers?.length||0}</strong> followers</button><button data-action="show-following" data-user-id="${esc(user.id)}"><strong>${user.following?.length||0}</strong> following</button></div>`:`<div class="profile-private-note">This profile is private. Approved followers can view the full profile and follower-only posts.</div>`}${user.id!==current?.id?`<div class="card-actions"><button class="${following?'soft-btn':'primary-btn'}" data-action="follow" data-user-id="${esc(user.id)}">${following?'Following':requested?'Request sent':user.privateProfile?'Request follow':'Follow'}</button><a class="soft-btn" href="./HOLLO_333_direct_connect_index.html">Continue in HOLLO</a></div>`:""}</section>${allowed?`<div style="margin-top:14px">${posts.length?posts.slice(0,4).map(renderPostCard).join(""):'<div class="empty">No visible posts yet.</div>'}</div>`:""}`,"",true);hydrateAvatars($("#activeModalLayer"));hydrateMedia($("#activeModalLayer"));
+  modal(user.name,`<section class="profile-header" style="margin:0"><div class="profile-top">${avatarHTML(user,"large")}<div class="grow"><h2>${esc(user.name)} ${isSample("users",user)?'<span class="badge">Sample profile</span>':""}</h2><div class="profile-handle">@${esc(user.handle)}${allowed&&user.number333?` · ${esc(user.number333)}`:""}</div></div></div>${allowed?`<div class="profile-bio">${esc(user.bio||"No biography yet.")}</div><div class="small muted">${esc(user.location||"")}</div><div class="profile-stats"><span><strong>${posts.length}</strong> posts</span><button data-action="show-followers" data-user-id="${esc(user.id)}"><strong>${user.followers?.length||0}</strong> followers</button><button data-action="show-following" data-user-id="${esc(user.id)}"><strong>${user.following?.length||0}</strong> following</button></div>`:`<div class="profile-private-note">This profile is private. Approved followers can view the full profile and follower-only posts.</div>`}${user.id!==current?.id?`<div class="card-actions"><button class="${following?'soft-btn':'primary-btn'}" data-action="follow" data-user-id="${esc(user.id)}">${following?'Following':requested?'Request sent':user.privateProfile?'Request follow':'Follow'}</button><a class="soft-btn" href="./HOLLO_333_direct_connect_index.html">Continue in HOLLO</a></div>`:""}</section>${allowed?`<div style="margin-top:14px">${posts.length?posts.slice(0,4).map(renderPostCard).join(""):'<div class="empty">No visible posts yet.</div>'}</div>`:""}`,"",true);hydrateAvatars($("#activeModalLayer"));hydrateMedia($("#activeModalLayer"));
 }
 function toggleFollow(userId){
   const current=requireParticipation("follow artists");if(!current||userId===current.id)return;const target=userById(userId);if(target.id==="unknown")return;
   current.following=current.following||[];target.followers=target.followers||[];const following=current.following.includes(userId);
   if(following){current.following=current.following.filter(id=>id!==userId);target.followers=target.followers.filter(id=>id!==current.id);persist();closeModal();renderView();renderRightRail();toast("Artist unfollowed.","success");return}
-  if(target.privateProfile){const existing=pendingFollowRequest(current.id,target.id);if(existing){state.followRequests=state.followRequests.filter(request=>request.id!==existing.id);target.pendingFollowerIds=(target.pendingFollowerIds||[]).filter(id=>id!==current.id);persist();closeModal();renderView();renderRightRail();toast("Follow request cancelled.","success");return}const request={id:uid("fr"),fromId:current.id,toId:target.id,status:"pending",createdAt:now()};state.followRequests.push(request);target.pendingFollowerIds=Array.from(new Set([...(target.pendingFollowerIds||[]),current.id]));addNotification(`${current.name} requested to follow your private profile.`,"follow-request",target.id,{actorId:current.id,requestId:request.id});persist();closeModal();renderView();renderRightRail();toast("Follow request sent.","success");return}
-  current.following.push(userId);target.followers.push(current.id);persist();addNotification(`${current.name} followed your Bazaar Art profile.`,"follow",target.id,{actorId:current.id});closeModal();renderView();renderRightRail();toast("Artist followed.","success");
+  if(target.privateProfile){const existing=pendingFollowRequest(current.id,target.id);if(existing){state.followRequests=state.followRequests.filter(request=>request.id!==existing.id);target.pendingFollowerIds=(target.pendingFollowerIds||[]).filter(id=>id!==current.id);persist();closeModal();renderView();renderRightRail();toast("Follow request cancelled.","success");return}const request={id:uid("fr"),fromId:current.id,toId:target.id,status:"pending",createdAt:now()};state.followRequests.push(request);target.pendingFollowerIds=Array.from(new Set([...(target.pendingFollowerIds||[]),current.id]));addNotification(`${current.name} requested to follow your private profile.`,"follow-request",target.id,{actorId:current.id,requestId:request.id});persist();closeModal();renderView();renderRightRail();toast("Follow request saved locally.","success");return}
+  current.following.push(userId);target.followers.push(current.id);persist();addNotification(`${current.name} followed your Bazaar Art profile.`,"follow",target.id,{actorId:current.id});closeModal();renderView();renderRightRail();toast("Artist followed locally.","success");
 }
 function resolveFollowRequest(requestId,approve){
   const current=requireMe();if(!current)return;const request=state.followRequests.find(item=>item.id===requestId&&item.toId===current.id);if(!request)return;const from=userById(request.fromId);current.pendingFollowerIds=(current.pendingFollowerIds||[]).filter(id=>id!==from.id);
@@ -2548,11 +2549,13 @@ function openPeopleList(title,userIds){
 }
 
 function sharePost(id){
-  const post=postById(id);if(!post)return;
+  const post=postById(id);if(!post||!visiblePosts().some(item=>item.id===id))return;
+  if(post.audience!=="public"&&!confirm("This copies or shares restricted post text outside this local workspace. Continue?"))return;
+  const beforeShare=observedWorkspaceRaw;
   const author=userById(post.authorId);
-  const text=`${author.name} on Bazaar Art Live\n${post.text||'Creative media post'}\nPost reference: ${post.id}`;
+  const text=`${author.name} on Bazaar Art Live (${localRecordLabel("posts",post)})\n${post.text||'Creative media post'}\nLocal post reference: ${post.id} (not a public link)`;
   shareData({title:'Bazaar Art Live',text},text).then(shared=>{
-    if(shared){post.shareCount=(Number(post.shareCount)||0)+1;persist();renderView()}
+    if(shared&&observedWorkspaceRaw===beforeShare&&postById(id)===post){post.shareCount=(Number(post.shareCount)||0)+1;persist();renderView()}
   });
 }
 
@@ -2562,7 +2565,7 @@ function openPostMenu(id){
 }
 function openEditPost(id){
   const current=requireMe();if(!current)return;const post=postById(id);if(!post||post.authorId!==current.id)return;const groups=state.groups.filter(group=>group.memberIds.includes(current.id));
-  modal("Edit post",`<div class="form-grid"><div class="field"><label for="editPostText">Caption or post</label><textarea id="editPostText" maxlength="5000">${esc(post.text)}</textarea></div><div class="form-grid two"><div class="field"><label for="editPostAudience">Audience</label><select id="editPostAudience"><option value="public">Public</option><option value="followers">Followers</option>${groups.length?'<option value="group">A group</option>':""}<option value="private">Only me</option></select></div><div class="field" id="editPostGroupField"><label for="editPostGroup">Group</label><select id="editPostGroup">${groups.map(group=>`<option value="${esc(group.id)}">${esc(group.name)}</option>`).join("")}</select></div></div><div class="form-grid two"><div class="field"><label for="editPostLocation">Location</label><input id="editPostLocation" maxlength="100" value="${esc(post.location||"")}"></div><div class="field"><label for="editPostTags">Tags</label><input id="editPostTags" maxlength="240" value="${esc((post.tags||[]).join(", "))}"></div></div><div class="post-edit-note">Existing media remains attached. Delete and republish the post to replace its local media.</div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="savePostEditsBtn" type="button">Save Changes</button>`);
+  modal("Edit post",`<div class="form-grid"><div class="field"><label for="editPostText">Caption or post</label><textarea id="editPostText" maxlength="5000">${esc(post.text)}</textarea></div><div class="form-grid two"><div class="field"><label for="editPostAudience">Audience</label><select id="editPostAudience"><option value="public">Public in this workspace</option><option value="followers">Local followers</option>${groups.length?'<option value="group">A group</option>':""}<option value="private">Only me</option></select></div><div class="field" id="editPostGroupField"><label for="editPostGroup">Group</label><select id="editPostGroup">${groups.map(group=>`<option value="${esc(group.id)}">${esc(group.name)}</option>`).join("")}</select></div></div><div class="form-grid two"><div class="field"><label for="editPostLocation">Location</label><input id="editPostLocation" maxlength="100" value="${esc(post.location||"")}"></div><div class="field"><label for="editPostTags">Tags</label><input id="editPostTags" maxlength="240" value="${esc((post.tags||[]).join(", "))}"></div></div><div class="post-edit-note">Existing media remains attached. Delete and republish the post to replace its local media.</div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="savePostEditsBtn" type="button">Save Changes</button>`);
   $("#editPostAudience").value=post.audience;$("#editPostGroup").value=post.groupId||groups[0]?.id||"";const updateGroup=()=>$("#editPostGroupField").hidden=$("#editPostAudience").value!=="group";updateGroup();$("#editPostAudience").onchange=updateGroup;
   $("#savePostEditsBtn").onclick=()=>{const text=$("#editPostText").value.trim();if(!text&&!post.media.length)return toast("A post needs text or media.","error");const audience=$("#editPostAudience").value,groupId=audience==="group"?$("#editPostGroup").value:null;if(audience==="group"&&!groups.some(group=>group.id===groupId))return toast("Choose a group you belong to.","error");post.text=text;post.audience=audience;post.groupId=groupId;post.location=$("#editPostLocation").value.trim();post.tags=Array.from(new Set([...tagsFromText(text),...$("#editPostTags").value.split(",").map(tag=>tag.trim().replace(/^#/,"").replace(/[^\p{L}\p{N}_-]/gu,"")).filter(Boolean)])).slice(0,12);post.editedAt=now();persist();closeModal();renderView();renderRightRail();toast("Post updated.","success")};
 }
@@ -2578,7 +2581,7 @@ function deleteComment(postId,commentId){const current=requireMe();if(!current)r
 
 function openCreateGroup(){
   if(!requireParticipation("create a group"))return;
-  modal("Create Bazaar Art Group",`<div class="form-grid"><div class="field"><label for="groupName">Group name</label><input id="groupName" maxlength="100"></div><div class="field"><label for="groupDescription">Description</label><textarea id="groupDescription" maxlength="700"></textarea></div><div class="field"><label for="groupPrivacy">Privacy</label><select id="groupPrivacy"><option value="public">Public</option><option value="private">Private · members only</option></select></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="saveGroupBtn" type="button">Create Group</button>`);
+  modal("Create Bazaar Art Group",`<div class="form-grid"><div class="field"><label for="groupName">Group name</label><input id="groupName" maxlength="100"></div><div class="field"><label for="groupDescription">Description</label><textarea id="groupDescription" maxlength="700"></textarea></div><div class="field"><label for="groupPrivacy">Privacy</label><select id="groupPrivacy"><option value="public">Public in this workspace</option><option value="private">Private · members only</option></select></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="saveGroupBtn" type="button">Create Group</button>`);
   $("#saveGroupBtn").onclick=()=>{const name=$("#groupName").value.trim();if(!name)return toast("Add a group name.","error");state.groups.unshift({id:uid("g"),name,description:$("#groupDescription").value.trim(),privacy:$("#groupPrivacy").value,ownerId:me().id,memberIds:[me().id],createdAt:now()});persist();closeModal();setView("groups");toast("Group created locally.","success")};
 }
 function toggleGroupMembership(id){
@@ -2589,11 +2592,11 @@ function toggleGroupMembership(id){
 function openGroup(id){
   const group=state.groups.find(item=>item.id===id);if(!group)return;const member=hasMember()&&group.memberIds.includes(me().id);if(group.privacy==="private"&&!member){toast("This private group is available only to its members.","error");return}
   const posts=visiblePosts().filter(post=>post.groupId===id);const owner=hasMember()&&group.ownerId===me().id;
-  modal(group.name,`<div class="section-card"><div class="small muted">${esc(group.privacy)} · ${group.memberIds.length} members</div><p>${esc(group.description)}</p><div class="card-actions">${member?`<button class="primary-btn" data-action="create-group-post" data-id="${esc(group.id)}">Create Group Post</button>`:""}${owner?`<button class="soft-btn" data-action="manage-group" data-id="${esc(group.id)}">Manage Group</button>`:member?`<button class="soft-btn" data-action="group-membership" data-id="${esc(group.id)}">Leave Group</button>`:`<button class="primary-btn" data-action="group-membership" data-id="${esc(group.id)}">Join Group</button>`}</div><div class="section-kicker" style="margin-top:14px">Members</div><div class="group-member-list">${group.memberIds.map(userId=>{const user=userById(userId);return `<div class="person-row">${avatarHTML(user,"small-avatar")}<div class="grow"><strong>${esc(user.name)}</strong><div class="tiny muted">@${esc(user.handle)}</div></div></div>`}).join("")}</div></div><div style="margin-top:14px">${posts.length?posts.map(renderPostCard).join(""):'<div class="empty">No visible group posts yet.</div>'}</div>`,"",true);hydrateAvatars($("#activeModalLayer"));hydrateMedia($("#activeModalLayer"));
+  modal(group.name+sampleSuffix("groups",group),`<div class="section-card"><div class="small muted">${esc(group.privacy)} · ${group.memberIds.length} members</div><p>${esc(group.description)}</p><div class="card-actions">${member?`<button class="primary-btn" data-action="create-group-post" data-id="${esc(group.id)}">Create Group Post</button>`:""}${owner?`<button class="soft-btn" data-action="manage-group" data-id="${esc(group.id)}">Manage Group</button>`:member?`<button class="soft-btn" data-action="group-membership" data-id="${esc(group.id)}">Leave Group</button>`:`<button class="primary-btn" data-action="group-membership" data-id="${esc(group.id)}">Join Group</button>`}</div><div class="section-kicker" style="margin-top:14px">Members</div><div class="group-member-list">${group.memberIds.map(userId=>{const user=userById(userId);return `<div class="person-row">${avatarHTML(user,"small-avatar")}<div class="grow"><strong>${esc(user.name)}</strong><div class="tiny muted">@${esc(user.handle)}</div></div></div>`}).join("")}</div></div><div style="margin-top:14px">${posts.length?posts.map(renderPostCard).join(""):'<div class="empty">No visible group posts yet.</div>'}</div>`,"",true);hydrateAvatars($("#activeModalLayer"));hydrateMedia($("#activeModalLayer"));
 }
 function openGroupManager(id){
   const current=requireMe();const group=state.groups.find(item=>item.id===id);if(!current||!group||group.ownerId!==current.id)return;
-  modal(`Manage ${group.name}`,`<div class="form-grid"><div class="field"><label for="manageGroupName">Group name</label><input id="manageGroupName" maxlength="100" value="${esc(group.name)}"></div><div class="field"><label for="manageGroupDescription">Description</label><textarea id="manageGroupDescription" maxlength="700">${esc(group.description)}</textarea></div><div class="field"><label for="manageGroupPrivacy">Privacy</label><select id="manageGroupPrivacy"><option value="public">Public</option><option value="private">Private · members only</option></select></div><div class="section-card"><span class="section-kicker">Add member</span><div class="form-grid two" style="margin-top:9px"><div class="field"><label for="groupMemberLookup">Local handle or member number</label><input id="groupMemberLookup" placeholder="@handle or 333 number"></div><button class="soft-btn" id="addGroupMemberBtn" type="button">Add Member</button></div></div><div class="section-card"><span class="section-kicker">Current members</span><div class="management-list">${group.memberIds.map(userId=>{const user=userById(userId);return `<div class="management-row">${avatarHTML(user,"small-avatar")}<div class="grow"><strong>${esc(user.name)}</strong><div class="tiny muted">@${esc(user.handle)}</div></div>${user.id!==current.id?`<button class="danger-btn" data-action="remove-group-member" data-group-id="${esc(group.id)}" data-user-id="${esc(user.id)}">Remove</button>`:'<span class="badge">Owner</span>'}</div>`}).join("")}</div></div></div>`,`<button class="danger-btn" data-action="delete-group" data-id="${esc(group.id)}">Delete Group</button><button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="saveGroupChangesBtn" type="button">Save Group</button>`,true);
+  modal(`Manage ${group.name}`,`<div class="form-grid"><div class="field"><label for="manageGroupName">Group name</label><input id="manageGroupName" maxlength="100" value="${esc(group.name)}"></div><div class="field"><label for="manageGroupDescription">Description</label><textarea id="manageGroupDescription" maxlength="700">${esc(group.description)}</textarea></div><div class="field"><label for="manageGroupPrivacy">Privacy</label><select id="manageGroupPrivacy"><option value="public">Public in this workspace</option><option value="private">Private · members only</option></select></div><div class="section-card"><span class="section-kicker">Add member</span><div class="form-grid two" style="margin-top:9px"><div class="field"><label for="groupMemberLookup">Local handle or member number</label><input id="groupMemberLookup" placeholder="@handle or 333 number"></div><button class="soft-btn" id="addGroupMemberBtn" type="button">Add Member</button></div></div><div class="section-card"><span class="section-kicker">Current members</span><div class="management-list">${group.memberIds.map(userId=>{const user=userById(userId);return `<div class="management-row">${avatarHTML(user,"small-avatar")}<div class="grow"><strong>${esc(user.name)}</strong><div class="tiny muted">@${esc(user.handle)}</div></div>${user.id!==current.id?`<button class="danger-btn" data-action="remove-group-member" data-group-id="${esc(group.id)}" data-user-id="${esc(user.id)}">Remove</button>`:'<span class="badge">Owner</span>'}</div>`}).join("")}</div></div></div>`,`<button class="danger-btn" data-action="delete-group" data-id="${esc(group.id)}">Delete Group</button><button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="saveGroupChangesBtn" type="button">Save Group</button>`,true);
   $("#manageGroupPrivacy").value=group.privacy;$("#addGroupMemberBtn").onclick=()=>addGroupMember(group.id,$("#groupMemberLookup").value);$("#saveGroupChangesBtn").onclick=()=>{const name=$("#manageGroupName").value.trim();if(!name)return toast("Add a group name.","error");group.name=name;group.description=$("#manageGroupDescription").value.trim();group.privacy=$("#manageGroupPrivacy").value;persist();closeModal();setView("groups");toast("Group updated.","success")};hydrateAvatars($("#activeModalLayer"));
 }
 function addGroupMember(groupId,value){const group=state.groups.find(item=>item.id===groupId),query=safeText(value).trim().replace(/^@/,"").toLowerCase(),digits=normalizeMemberNumber(value);if(!group)return;const user=state.users.find(item=>item.handle.toLowerCase()===query||(digits&&item.number333===digits));if(!user)return toast("No local Bazaar profile matches that handle or number.","error");if(group.memberIds.includes(user.id))return toast("That person is already a member.","error");group.memberIds.push(user.id);persist();addNotification(`${me().name} added you to ${group.name}.`,"group",user.id,{groupId:group.id,actorId:me().id});openGroupManager(group.id);toast("Member added.","success")}
@@ -2603,14 +2606,14 @@ function deleteGroup(id){const group=state.groups.find(item=>item.id===id);if(!g
 function openCreateEvent(eventId=null){
   if(!requireParticipation(eventId?"edit events":"create an event"))return;const existing=eventId?state.events.find(item=>item.id===eventId):null;if(eventId&&(!existing||existing.hostId!==me().id))return;
   const start=localDateTimeValue(existing?.startAt||now()+86400000);const groups=state.groups.filter(group=>group.memberIds.includes(me().id));
-  modal(existing?"Edit Bazaar Art Event":"Create Bazaar Art Event",`<div class="form-grid"><div class="field"><label for="eventTitle">Event title</label><input id="eventTitle" maxlength="120" value="${esc(existing?.title||"")}"></div><div class="field"><label for="eventDescription">Description</label><textarea id="eventDescription" maxlength="1200">${esc(existing?.description||"")}</textarea></div><div class="form-grid two"><div class="field"><label for="eventStart">Starts</label><input id="eventStart" type="datetime-local" value="${start}"></div><div class="field"><label for="eventCapacity">Capacity</label><input id="eventCapacity" type="number" min="1" max="10000" value="${existing?.capacity||50}"></div></div><div class="field"><label for="eventLocation">Location or KANSEE room</label><input id="eventLocation" maxlength="160" value="${esc(existing?.location||"")}"></div><div class="form-grid two"><div class="field"><label for="eventVisibility">Visibility</label><select id="eventVisibility"><option value="public">Public</option><option value="followers">Followers</option>${groups.length?'<option value="group">A group</option>':""}<option value="private">Only me</option></select></div><div class="field" id="eventGroupField"><label for="eventGroup">Group</label><select id="eventGroup">${groups.map(group=>`<option value="${esc(group.id)}">${esc(group.name)}</option>`).join("")}</select></div></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="saveEventBtn" type="button">${existing?"Save Event":"Create Event"}</button>`);
+  modal(existing?"Edit Bazaar Art Event":"Create Bazaar Art Event",`<div class="form-grid"><div class="field"><label for="eventTitle">Event title</label><input id="eventTitle" maxlength="120" value="${esc(existing?.title||"")}"></div><div class="field"><label for="eventDescription">Description</label><textarea id="eventDescription" maxlength="1200">${esc(existing?.description||"")}</textarea></div><div class="form-grid two"><div class="field"><label for="eventStart">Starts</label><input id="eventStart" type="datetime-local" value="${start}"></div><div class="field"><label for="eventCapacity">Capacity</label><input id="eventCapacity" type="number" min="1" max="10000" value="${existing?.capacity||50}"></div></div><div class="field"><label for="eventLocation">Location or KANSEE room</label><input id="eventLocation" maxlength="160" value="${esc(existing?.location||"")}"></div><div class="form-grid two"><div class="field"><label for="eventVisibility">Visibility</label><select id="eventVisibility"><option value="public">Public in this workspace</option><option value="followers">Local followers</option>${groups.length?'<option value="group">A group</option>':""}<option value="private">Only me</option></select></div><div class="field" id="eventGroupField"><label for="eventGroup">Group</label><select id="eventGroup">${groups.map(group=>`<option value="${esc(group.id)}">${esc(group.name)}</option>`).join("")}</select></div></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="saveEventBtn" type="button">${existing?"Save Event":"Create Event"}</button>`);
   $("#eventVisibility").value=existing?.visibility||"public";if(existing?.groupId&&$("#eventGroup"))$("#eventGroup").value=existing.groupId;const updateGroup=()=>$("#eventGroupField").hidden=$("#eventVisibility").value!=="group";updateGroup();$("#eventVisibility").onchange=updateGroup;
   $("#saveEventBtn").onclick=()=>{const title=$("#eventTitle").value.trim(),startAt=new Date($("#eventStart").value).getTime(),capacity=Math.max(1,Number($("#eventCapacity").value)||50),visibility=$("#eventVisibility").value,groupId=visibility==="group"?$("#eventGroup")?.value:null;if(!title||!Number.isFinite(startAt))return toast("Add an event title and start time.","error");if(!existing&&startAt<=now())return toast("New events must begin in the future.","error");if(existing&&capacity<existing.goingIds.length)return toast(`Capacity cannot be lower than the ${existing.goingIds.length} people already going.`,"error");if(visibility==="group"&&!groups.some(group=>group.id===groupId))return toast("Choose a group you belong to.","error");const data={title,description:$("#eventDescription").value.trim(),startAt,location:$("#eventLocation").value.trim(),capacity,visibility,groupId};if(existing)Object.assign(existing,data,{updatedAt:now()});else state.events.unshift({id:uid("e"),...data,hostId:me().id,goingIds:[me().id],interestedIds:[],createdAt:now()});persist();closeModal();setView("events");toast(existing?"Event updated.":"Event created locally.","success")};
 }
-function openEvent(id){const event=state.events.find(item=>item.id===id);if(!event||!visibleEvents().some(item=>item.id===id))return;const owner=hasMember()&&event.hostId===me().id;modal(event.title,`<div class="section-card"><div class="small muted">${formatDate(event.startAt)} · ${esc(event.location||"Location to be announced")}</div><p>${esc(event.description||"No description yet.")}</p><div class="small muted">Hosted by ${esc(userById(event.hostId).name)} · ${event.goingIds.length}/${event.capacity} going · ${esc(event.visibility)}</div><div class="card-actions"><a class="soft-btn" href="./KANSEE_333_meeting_rooms_index.html">Open KANSEE</a><button class="soft-btn" data-action="share-event" data-id="${esc(event.id)}">Share Event</button>${owner?`<button class="primary-btn" data-action="edit-event" data-id="${esc(event.id)}">Edit Event</button><button class="danger-btn" data-action="delete-event" data-id="${esc(event.id)}">Delete Event</button>`:""}</div></div><div class="section-card" style="margin-top:12px"><span class="section-kicker">Going</span><div class="management-list">${event.goingIds.map(userId=>{const user=userById(userId);return `<div class="management-row">${avatarHTML(user,"small-avatar")}<div class="grow"><strong>${esc(user.name)}</strong><div class="tiny muted">@${esc(user.handle)}</div></div></div>`}).join("")}</div></div>`,"",true);hydrateAvatars($("#activeModalLayer"))}
+function openEvent(id){const event=state.events.find(item=>item.id===id);if(!event||!visibleEvents().some(item=>item.id===id))return;const owner=hasMember()&&event.hostId===me().id;modal(event.title+sampleSuffix("events",event),`<div class="section-card"><div class="small muted">${formatDate(event.startAt)} · ${esc(event.location||"Location to be announced")}</div><p>${esc(event.description||"No description yet.")}</p><div class="small muted">Hosted by ${esc(userById(event.hostId).name)} · ${event.goingIds.length}/${event.capacity} going · ${esc(event.visibility)}</div><div class="card-actions"><a class="soft-btn" href="./KANSEE_333_meeting_rooms_index.html">Open KANSEE</a><button class="soft-btn" data-action="share-event" data-id="${esc(event.id)}">Share Event</button>${owner?`<button class="primary-btn" data-action="edit-event" data-id="${esc(event.id)}">Edit Event</button><button class="danger-btn" data-action="delete-event" data-id="${esc(event.id)}">Delete Event</button>`:""}</div></div><div class="section-card" style="margin-top:12px"><span class="section-kicker">Going</span><div class="management-list">${event.goingIds.map(userId=>{const user=userById(userId);return `<div class="management-row">${avatarHTML(user,"small-avatar")}<div class="grow"><strong>${esc(user.name)}</strong><div class="tiny muted">@${esc(user.handle)}</div></div></div>`}).join("")}</div></div>`,"",true);hydrateAvatars($("#activeModalLayer"))}
 function toggleRsvp(id,status){const current=requireParticipation("respond to events");if(!current)return;const event=state.events.find(item=>item.id===id);if(!event||event.startAt<now())return;const primary=status==="going"?"goingIds":"interestedIds",other=status==="going"?"interestedIds":"goingIds";event[primary]=event[primary]||[];event[other]=event[other]||[];const active=event[primary].includes(current.id);if(!active&&status==="going"&&event.goingIds.length>=event.capacity)return toast("This event has reached its local capacity.","error");event[primary]=active?event[primary].filter(userId=>userId!==current.id):[...event[primary],current.id];if(!active)event[other]=event[other].filter(userId=>userId!==current.id);persist();if(!active&&event.hostId!==current.id)addNotification(`${current.name} marked ${status} for ${event.title}.`,"event",event.hostId,{eventId:event.id,actorId:current.id});renderView();renderRightRail()}
 function deleteEvent(id){const event=state.events.find(item=>item.id===id);if(!event||event.hostId!==me().id)return;if(!confirm(`Delete ${event.title}?`))return;state.events=state.events.filter(item=>item.id!==id);state.notifications=state.notifications.filter(notification=>notification.eventId!==id);persist();closeModal();setView("events");toast("Event deleted.","success")}
-function shareEvent(id){const event=state.events.find(item=>item.id===id);if(!event)return;const text=`${event.title}\n${formatDate(event.startAt)} · ${event.location||"Location to be announced"}\nBazaar Art Live event reference: ${event.id}`;shareData({title:event.title,text},text)}
+function shareEvent(id){const event=state.events.find(item=>item.id===id);if(!event||!visibleEvents().some(item=>item.id===id))return;if(event.visibility!=="public"&&!confirm("This copies or shares restricted event details outside this local workspace. Continue?"))return;const text=`${event.title}${sampleSuffix("events",event)}\n${formatDate(event.startAt)} · ${event.location||"Location to be announced"}\nBazaar Art Live local event reference: ${event.id} (not a public link)`;shareData({title:event.title,text},text)}
 
 
 function editProfile(){
@@ -2810,55 +2813,49 @@ function bind(){
 const FEED_BATCH_SIZE = 20;
 
 let feedVisibleCount = FEED_BATCH_SIZE;
-let pendingFeedUpdates = 0;
-let lastFeedRefreshAt = now();
-
-function latestPostTimestamp(source = state){
-  return Math.max(
-    0,
-    ...(Array.isArray(source.posts)
-      ? source.posts.map(post => Number(post.createdAt) || 0)
-      : [])
-  );
-}
+const pendingFeedUpdateIds=new Set();
+let pendingFeedViewerId=state.currentUserId;
 
 function liveConnectionState(){
-  if(!navigator.onLine){
-    return {
-      key:'offline',
-      label:'Offline · local cache',
-      detail:'Changes remain available on this device.'
-    };
-  }
-
-  if(state.settings.backendStatus === 'online'){
-    return {
-      key:'live',
-      label:'Live',
-      detail:`Updated ${formatTime(lastFeedRefreshAt)}`
-    };
-  }
-
-  if(state.settings.backendStatus === 'connecting'){
-    return {
-      key:'connecting',
-      label:'Connecting…',
-      detail:'Local workspace remains available.'
-    };
-  }
-
+  // Browser connectivity is not evidence of an authenticated social feed.
+  const offline=navigator.onLine===false;
   return {
-    key:'connecting',
-    label:'333 feed ready',
-    detail:'Local cache active while service connection initializes.'
+    key:offline?"offline":"local",
+    label:offline?"Offline · local workspace":"Local workspace",
+    detail:workspaceWriteBlocked?"Editing paused. Reload after preserving unsaved text.":"Posts stay on this device. Network feed is not connected."
   };
+}
+
+function refreshLocalFeedIndicators(){
+  const connection=liveConnectionState();
+  $$("[data-local-feed-label]").forEach(node=>{node.textContent=connection.label});
+  $$("[data-local-feed-detail]").forEach(node=>{node.textContent=connection.detail});
+  $$("[data-local-feed-dot]").forEach(node=>{node.className="status-dot "+connection.key});
+  $$("[data-relative-time]").forEach(node=>{node.textContent=formatTime(Number(node.dataset.relativeTime))});
+}
+
+function pruneFeedNotice(){
+  if(pendingFeedViewerId!==state.currentUserId){
+    pendingFeedUpdateIds.clear();
+    pendingFeedViewerId=state.currentUserId;
+  }
+  const visible=new Set(currentFeedPosts().filter(post=>!isSample("posts",post)).map(post=>post.id));
+  for(const id of pendingFeedUpdateIds)if(!visible.has(id))pendingFeedUpdateIds.delete(id);
+  return pendingFeedUpdateIds.size;
+}
+function recordLocalFeedUpdates(previousPostIds){
+  pruneFeedNotice();
+  for(const post of currentFeedPosts()){
+    if(!previousPostIds.has(post.id)&&!isSample("posts",post))pendingFeedUpdateIds.add(post.id);
+  }
 }
 
 function currentFeedPosts(){
   const u = hasMember() ? me() : null;
   let posts = visiblePosts();
 
-  if(state.feedFilter === 'following' && u){
+  if(state.feedFilter === 'following'){
+    if(!u)return [];
     posts = posts.filter(
       post =>
         post.authorId === u.id ||
@@ -2878,12 +2875,9 @@ function currentFeedPosts(){
 }
 
 function renderLiveFeedNotice(){
-  if(!pendingFeedUpdates) return '';
-
-  const label =
-    pendingFeedUpdates === 1
-      ? '1 new post'
-      : `${pendingFeedUpdates} new posts`;
+  const count=pruneFeedNotice();
+  if(!count)return '';
+  const label=count===1?'1 new local post':count+' new local posts';
 
   return `
     <div class="live-feed-bar">
@@ -2893,18 +2887,17 @@ function renderLiveFeedNotice(){
         data-action="show-new-posts"
       >
         <span class="live-dot" aria-hidden="true"></span>
-        ${label} · View updates
+        ${label} from another tab · Back to top
       </button>
     </div>
   `;
 }
 
-/* Override only the home-feed presentation.
-   All existing post/profile/group/event logic stays intact. */
-renderHome = function(){
+/* Canonical home-feed renderer. */
+function renderHome(){
   const u = me();
   const stories = state.stories.filter(
-    story => story.expiresAt > now() && !isBlocked(story.userId)
+    story => story.expiresAt > now() && !isBlocked(story.userId) && !isMuted(story.userId) && canViewPrivateProfile(userById(story.userId))
   );
 
   const allPosts = currentFeedPosts();
@@ -2915,28 +2908,26 @@ renderHome = function(){
     <section class="feed-welcome">
       <div>
         <span class="feed-eyebrow">
-          Live · Art · Ideas · Events · Community
+          Art · Ideas · Events · Community
         </span>
 
         <h1>Bazaar Art Live</h1>
 
         <p>
-          Creative life across the 333 Network. Share work,
-          discover artists, join conversations, gather around
-          events, and follow the people and ideas that matter to you.
+          Create, discover and organize artwork, conversations and events in this local workspace. Sample content is labeled; nothing is published to other devices.
         </p>
       </div>
 
       <div class="feed-status-stack">
         <span class="status-pill">
           <span
-            class="status-dot ${connection.key}"
+            class="status-dot ${connection.key}" data-local-feed-dot
             aria-hidden="true"
           ></span>
-          ${esc(connection.label)}
+          <span data-local-feed-label>${esc(connection.label)}</span>
         </span>
 
-        <span class="feed-status-detail">
+        <span class="feed-status-detail" data-local-feed-detail>
           ${esc(connection.detail)}
         </span>
       </div>
@@ -2971,7 +2962,7 @@ renderHome = function(){
             </span>
 
             <span>
-              ${esc(author.name.split(' ')[0])}
+              ${esc(author.name.split(' ')[0])}${sampleSuffix("stories",story)}
             </span>
           </button>
         `;
@@ -3079,7 +3070,7 @@ renderHome = function(){
         : ''
     }
   `;
-};
+}
 
 
 /* Preserve every existing action and add only the new live-feed actions. */
@@ -3088,9 +3079,8 @@ const bazaarLegacyHandleAction = handleAction;
 handleAction = function(action, element){
 
   if(action === 'show-new-posts'){
-    pendingFeedUpdates = 0;
+    pendingFeedUpdateIds.clear();
     feedVisibleCount = FEED_BATCH_SIZE;
-    lastFeedRefreshAt = now();
 
     renderView();
     renderRightRail();
@@ -3112,6 +3102,7 @@ handleAction = function(action, element){
   }
 
   if(action === 'feed-filter'){
+    pendingFeedUpdateIds.clear();
     feedVisibleCount = FEED_BATCH_SIZE;
   }
 
@@ -3119,12 +3110,12 @@ handleAction = function(action, element){
 };
 
 
-/* Upgrade the contextual rail with live community activity. */
-renderRightRail = function(){
+/* Canonical local workspace context rail. */
+function renderRightRail(){
   const rail = $('#rightRail');
   const tags = {};
 
-  const posts = visiblePosts();
+  const posts = visiblePosts().filter(post=>!isSample("posts",post));
 
   posts.forEach(post =>
     (post.tags || []).forEach(tag => {
@@ -3141,7 +3132,7 @@ renderRightRail = function(){
     .slice(0,4);
 
   const soon = visibleEvents()
-    .filter(event => event.startAt > now())
+    .filter(event => event.startAt > now()&&!isSample("events",event))
     .sort((a,b) => a.startAt - b.startAt)
     .slice(0,3);
 
@@ -3159,7 +3150,7 @@ renderRightRail = function(){
     ...recentPosts.map(post => ({
       type:'post',
       id:post.id,
-      title:`${userById(post.authorId).name} shared new work`,
+      title:`${userById(post.authorId).name} saved new work locally`,
       detail:formatTime(post.createdAt)
     })),
 
@@ -3167,7 +3158,7 @@ renderRightRail = function(){
       type:'event',
       id:event.id,
       title:event.title,
-      detail:`Begins ${formatTime(event.startAt)}`
+      detail:`Begins ${formatDate(event.startAt)}`
     }))
   ].slice(0,4);
 
@@ -3177,16 +3168,15 @@ renderRightRail = function(){
       <h3>Bazaar Art Live</h3>
 
       <div class="rail-sub">
-        Community art, conversation, events, and creative discovery
-        across the 333 Network.
+        This device’s creative workspace. Network publishing is not connected.
       </div>
 
       <div class="status-pill">
         <span
-          class="status-dot ${connection.key}"
+          class="status-dot ${connection.key}" data-local-feed-dot
           aria-hidden="true"
         ></span>
-        ${esc(connection.label)}
+        <span data-local-feed-label>${esc(connection.label)}</span>
       </div>
 
       <div class="card-actions">
@@ -3208,8 +3198,8 @@ renderRightRail = function(){
     </section>
 
     <section class="rail-card">
-      <span class="section-kicker">Live activity</span>
-      <h3>Happening Now</h3>
+      <span class="section-kicker">On this device</span>
+      <h3>Recent Local Activity</h3>
 
       ${
         happening.length
@@ -3236,13 +3226,13 @@ renderRightRail = function(){
               </button>
             `).join('')
           : `<div class="small muted">
-               New creative activity will appear here as it happens.
+               Recent local posts and upcoming local events will appear here.
              </div>`
       }
     </section>
 
     <section class="rail-card">
-      <h3>Trending</h3>
+      <h3>Local Topics</h3>
 
       ${
         trends.length
@@ -3269,7 +3259,7 @@ renderRightRail = function(){
               </button>
             `).join('')
           : `<div class="small muted">
-               Trends will grow with the feed.
+               Topics will appear when local posts are added.
              </div>`
       }
     </section>
@@ -3320,85 +3310,19 @@ renderRightRail = function(){
   `;
 
   hydrateAvatars(rail);
-};
+}
 
 
-/* Detect new posts arriving from another active Bazaar tab. */
-window.addEventListener('storage', event => {
-
-  if(event.key !== STATE_KEY || !event.newValue) return;
-
-  try{
-    const incoming = normalizeState(
-      JSON.parse(event.newValue)
-    );
-
-    const latestCurrent = latestPostTimestamp(state);
-
-    const freshPosts = incoming.posts.filter(post =>
-      Number(post.createdAt) > latestCurrent
-    );
-
-    if(freshPosts.length){
-      pendingFeedUpdates += freshPosts.length;
-      lastFeedRefreshAt = now();
-    }
-
-  }catch{}
+/* Connectivity and relative-time refreshes never replace media DOM nodes. */
+window.addEventListener("online",refreshLocalFeedIndicators);
+window.addEventListener("offline",refreshLocalFeedIndicators);
+document.addEventListener("visibilitychange",()=>{
+  if(document.visibilityState==="visible")refreshLocalFeedIndicators();
 });
+setInterval(()=>{
+  if(document.visibilityState==="visible")refreshLocalFeedIndicators();
+},60000);
 
-
-/* Keep network state visually accurate. */
-window.addEventListener('online', () => {
-  lastFeedRefreshAt = now();
-
-  if(state.activeView === 'home'){
-    renderView();
-  }
-
-  renderRightRail();
-  toast('Bazaar Art is back online.','success');
-});
-
-
-window.addEventListener('offline', () => {
-
-  if(state.activeView === 'home'){
-    renderView();
-  }
-
-  renderRightRail();
-  toast(
-    'Bazaar Art is offline. Your local workspace remains available.'
-  );
-});
-
-
-/* Refresh freshness indicators whenever the member returns. */
-document.addEventListener('visibilitychange', () => {
-
-  if(document.visibilityState !== 'visible') return;
-
-  lastFeedRefreshAt = now();
-
-  if(state.activeView === 'home'){
-    renderView();
-    renderRightRail();
-  }
-});
-
-
-/* Relative timestamps should continue to age naturally. */
-setInterval(() => {
-
-  if(document.visibilityState !== 'visible') return;
-
-  if(state.activeView === 'home'){
-    renderView();
-    renderRightRail();
-  }
-
-}, 60000);
 window.addEventListener("storage",event=>{
   if(event.key===STATE_KEY||event.key===null){
     try{
@@ -3407,14 +3331,21 @@ window.addEventListener("storage",event=>{
       if(raw===null)stopWorkspaceWrites("The workspace was removed in another tab.");
       const parsed=JSON.parse(raw);
       if(!parsed||!Array.isArray(parsed.users)||!Array.isArray(parsed.posts))throw new Error("Invalid workspace");
+      const previousIds=new Set(state.posts.map(post=>post.id));
+      const previousViewer=state.currentUserId;
+      const view=state.activeView,filter=state.feedFilter,profileTab=state.profileTab;
       acceptWorkspaceSnapshot(raw,normalizeState(parsed));
+      // Navigation stays with this tab; the durable workspace still follows the confirmed snapshot.
+      state.activeView=view;state.feedFilter=filter;state.profileTab=profileTab;
+      if(previousViewer===state.currentUserId)recordLocalFeedUpdates(previousIds);
+      else{pendingFeedUpdateIds.clear();pendingFeedViewerId=state.currentUserId}
       // An open form may hold references to records from the previous snapshot.
       // Do not allow that form to overwrite (or claim to edit) newer records.
       if($("#activeModalLayer")){
         workspaceWriteBlocked=true;
         showWorkspaceWarning("The workspace changed while a dialog was open. Editing is paused. Copy unsaved text before reloading.");
       }
-      applySettings();updateProfileChip();updateBadges();renderView();renderRightRail();toast("Bazaar Art refreshed changes from another tab.","success");
+      applySettings();updateProfileChip();updateBadges();renderView();renderRightRail();toast("Local workspace updated from another tab.","success");
     }catch(error){if(!(error instanceof WorkspaceWriteError)){try{stopWorkspaceWrites("The updated workspace could not be read.")}catch(failure){handleWorkspaceError(failure)}}}
     return;
   }
