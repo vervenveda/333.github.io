@@ -1536,6 +1536,34 @@ button :is(strong,b),[role="button"] :is(strong,b),.vnv-live-dock :is(strong,b){
   .right-rail .card-actions :is(a,button,.soft-btn){font-size:9px!important}
 }
 @media(max-width:800px) and (min-width:681px){.top-search .search-shortcut{display:none}.top-search input{padding-right:32px}}
+
+/* BAZ focused reel viewer: the global shell and ordinary post cards stay intact. */
+.baz-reel-view{max-width:620px;margin-inline:auto;min-width:0}
+.baz-reel-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.baz-reel-heading h2{margin:0}
+.baz-reel-mode{font-size:1rem;color:var(--muted);margin:4px 0 0}
+.baz-reel-filter,.baz-reel-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-bottom:10px}
+.baz-reel-filter button,.baz-reel-nav button{min-height:44px;border-radius:7px;font-size:1rem;white-space:normal}
+.baz-reel-filter button[aria-pressed="true"]{border:2px solid var(--accent);font-weight:800}
+.baz-reel-nav button:disabled{opacity:.5;cursor:not-allowed}
+.baz-reel-position{margin:0 0 10px;text-align:center;font-size:1rem;color:var(--text)}
+.baz-reel-view .reels-list{display:block;max-width:none;margin:0;min-width:0}
+.baz-reel-view .reel-card{min-height:0;display:grid;gap:0;background:var(--panel);border:1px solid var(--line);border-radius:7px;overflow:hidden;color:var(--text)}
+.baz-reel-view .reel-media{position:relative;inset:auto;aspect-ratio:9/16;max-height:min(62vh,620px);background:#080b0f;overflow:hidden;display:grid;place-items:center}
+.baz-reel-view .reel-media>[data-inline-media]{width:100%;height:100%;min-height:0;display:grid;place-items:center}
+.baz-reel-view .reel-media video,.baz-reel-view .reel-media img{display:block;width:100%;height:100%;max-height:100%;object-fit:contain}
+.baz-reel-view .reel-fallback{width:100%;height:100%;background:#252b2b;color:#fffefa;font-size:1.1rem;padding:20px;text-align:center}
+.baz-reel-view .reel-media .media-loading{color:#fffefa;text-align:center;padding:12px}
+.baz-reel-view .reel-info{position:relative;inset:auto;color:var(--text);padding:14px;min-width:0}
+.baz-reel-view .reel-info p{margin:10px 0;overflow-wrap:anywhere;white-space:pre-wrap;font-size:1rem}
+.baz-reel-view .reel-author-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.baz-reel-view .reel-info .discover-author{color:var(--text);font-size:1rem;text-align:left;overflow-wrap:anywhere}
+.baz-reel-view .reel-actions{position:relative;inset:auto;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;padding:0 14px 14px}
+.baz-reel-view .reel-action{width:100%;min-height:52px;height:auto;border:1px solid var(--line);border-radius:7px;background:var(--panel-2);color:var(--text);font-size:1.1rem;padding:6px 2px;gap:2px}
+.baz-reel-view .reel-action small{font-size:.88rem;line-height:1.2}
+.baz-reel-view .reel-action[aria-pressed="true"]{border:2px solid var(--accent)}
+@media(max-width:680px){.baz-reel-view .reel-media{max-height:58vh}.baz-reel-view .reel-info{padding:12px}.baz-reel-view .reel-actions{padding:0 10px 12px;gap:5px}}
+@media(prefers-reduced-motion:reduce){.baz-reel-view *{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
@@ -2245,6 +2273,7 @@ function openSeparateArtProfile(){
 function renderView(){
   const root=$('#viewRoot');
   const renderers={home:renderHome,discover:renderDiscover,reels:renderReels,groups:renderGroups,events:renderEvents,notifications:renderNotifications,saved:renderSaved,profile:renderProfile};
+  pauseReelPlayback();
   root.innerHTML=renderers[state.activeView]();
   hydrateMedia(root);hydrateAvatars(root);
 }
@@ -2290,8 +2319,51 @@ function renderDiscoverTile(p){const media=p.media?.[0],author=userById(p.author
     <button type="button" data-action="save-post" data-id="${esc(p.id)}" aria-label="Save post">♧</button>
   </footer></article>`}
 
-function renderReels(){const reels=visiblePosts().filter(p=>p.type==='reel'||p.media?.some(m=>safeText(m.type).startsWith('video/')));return `<div class="section-head"><h2>Reels</h2><button class="primary-btn" data-action="create-post" data-kind="reel">Create reel</button></div><div class="reels-list">${reels.length?reels.map(renderReel).join(''):`<div class="empty">No reels yet. Upload a short video or publish a visual motion study.</div>`}</div>`}
-function renderReel(p){const author=userById(p.authorId),media=(p.media||[]).find(item=>safeText(item.type).startsWith('video/')||item.type==='image/gif')||p.media?.[0];const liked=(p.reactions?.like||[]).includes(me().id);const saved=p.savedBy?.includes(me().id);return `<article class="reel-card" data-post-id="${esc(p.id)}"><div class="reel-media">${media?`<div data-inline-media="${esc(media.id)}" style="height:100%"><span class="media-loading">Loading reel…</span></div>`:`<div class="reel-fallback">${esc(p.text||'Bazaar Art Reel')}</div>`}</div><div class="reel-gradient"></div><div class="reel-info"><button type="button" class="discover-author" data-action="open-profile" data-user-id="${esc(author.id)}">${esc(author.name)} · ${esc(localRecordLabel("posts",p))}</button><p>${textWithTags(p.text)}</p><span class="small">${esc(p.location||'333 Network')}</span></div><div class="reel-actions"><button type="button" class="reel-action ${liked?'active':''}" data-action="quick-like" data-id="${esc(p.id)}" aria-label="React to reel">${liked?'♥':'♡'}<small>${reactionTotal(p)}</small></button><button type="button" class="reel-action" data-action="comments" data-id="${esc(p.id)}" aria-label="Open comments">◌<small>${commentTotal(p)}</small></button><button type="button" class="reel-action" data-action="share" data-id="${esc(p.id)}" aria-label="Share reel">↗</button><button type="button" class="reel-action ${saved?'active':''}" data-action="save-post" data-id="${esc(p.id)}" aria-label="${saved?'Remove from saved':'Save reel'}">${saved?'◆':'◇'}</button></div></article>`}
+let reelSelectionId=null,reelViewerId=null,reelFilter="latest";
+function currentReels(){
+  const viewer=hasMember()?me().id:null;
+  if(viewer!==reelViewerId){reelViewerId=viewer;reelSelectionId=null;reelFilter="latest"}
+  return visiblePosts().filter(p=>(p.type==="reel"||p.media?.some(m=>safeText(m.type).startsWith("video/")))&&(reelFilter!=="following"||(hasMember()&&me().following?.includes(p.authorId))));
+}
+function reelPosition(reels){
+  const index=reels.findIndex(post=>post.id===reelSelectionId);
+  const selected=index<0?0:index;
+  reelSelectionId=reels[selected]?.id||null;
+  return selected;
+}
+function changeReel(direction){
+  const reels=currentReels(),index=reelPosition(reels),next=index+direction;
+  if(next<0||next>=reels.length)return;
+  reelSelectionId=reels[next].id;
+  renderView();
+  const preferred=direction>0?"#bazReelNext":"#bazReelPrevious";
+  const alternate=direction>0?"#bazReelPrevious":"#bazReelNext";
+  const target=$(preferred);
+  (target&&!target.disabled?target:$(alternate))?.focus?.();
+}
+function changeReelFilter(filter){
+  if(!["latest","following"].includes(filter)||filter==="following"&&!hasMember())return;
+  currentReels();reelFilter=filter;reelSelectionId=null;renderView();
+  $(filter==="following"?"#bazReelFollowing":"#bazReelLatest")?.focus?.();
+}
+function renderReels(){
+  const reels=currentReels(),index=reelPosition(reels);
+  return `<section class="baz-reel-view" aria-label="BAZ reel viewer">
+    <div class="baz-reel-heading"><div><h2>BAZ Reels</h2><p class="baz-reel-mode">Local workspace · videos and visual studies</p></div><button type="button" class="primary-btn" data-action="create-post" data-kind="reel">Create reel</button></div>
+    <div class="baz-reel-filter" role="group" aria-label="Reel feed order"><button type="button" id="bazReelLatest" class="soft-btn" aria-pressed="${reelFilter==="latest"}" data-action="reel-filter" data-filter="latest">Latest</button><button type="button" id="bazReelFollowing" class="soft-btn" aria-pressed="${reelFilter==="following"}" data-action="reel-filter" data-filter="following" ${hasMember()?"":"disabled"}>Following</button></div>
+    ${reels.length?`<p class="baz-reel-position" role="status" aria-live="polite">Reel ${index+1} of ${reels.length}</p><div class="baz-reel-nav" role="group" aria-label="Browse reels"><button type="button" id="bazReelPrevious" class="soft-btn" data-action="reel-previous" ${index===0?"disabled":""}>← Previous</button><button type="button" id="bazReelNext" class="soft-btn" data-action="reel-next" ${index===reels.length-1?"disabled":""}>Next →</button></div><div class="reels-list">${renderReel(reels[index])}</div>`:`<div class="empty">${reelFilter==="following"?"No reels from profiles you follow in this workspace yet.":"No reels yet. Upload a short video or publish a visual motion study."}</div>`}
+  </section>`;
+}
+function renderReel(p){
+  const author=userById(p.authorId),media=(p.media||[]).find(item=>safeText(item.type).startsWith("video/")||item.type==="image/gif")||p.media?.[0];
+  const liked=(p.reactions?.like||[]).includes(me().id),saved=Boolean(p.savedBy?.includes(me().id));
+  return `<article class="reel-card" data-post-id="${esc(p.id)}" aria-label="Reel by ${esc(author.name)}">
+    <div class="reel-media">${media?`<div data-inline-media="${esc(media.id)}"><span class="media-loading">Loading reel…</span></div>`:`<div class="reel-fallback">Visual study · no video attached</div>`}</div>
+    <div class="reel-info"><div class="reel-author-row"><button type="button" class="discover-author" data-action="open-profile" data-user-id="${esc(author.id)}">${esc(author.name)}</button><button class="menu-btn" type="button" data-action="post-menu" data-id="${esc(p.id)}" aria-label="Reel options">•••</button></div>
+      <div class="small muted">${esc(localRecordLabel("posts",p))} · ${esc(audienceLabel(p))}</div>${p.text?`<p>${textWithTags(p.text)}</p>`:""}${p.location?`<span class="small muted">${esc(p.location)}</span>`:""}</div>
+    <div class="reel-actions"><button type="button" class="reel-action" data-action="quick-like" data-id="${esc(p.id)}" aria-pressed="${liked}" aria-label="React to reel">${liked?"♥":"♡"}<small>Like ${reactionTotal(p)}</small></button><button type="button" class="reel-action" data-action="comments" data-id="${esc(p.id)}" aria-label="Open comments">◌<small>Chat ${commentTotal(p)}</small></button><button type="button" class="reel-action" data-action="share" data-id="${esc(p.id)}" aria-label="Share reel">↗<small>Share</small></button><button type="button" class="reel-action" data-action="save-post" data-id="${esc(p.id)}" aria-pressed="${saved}" aria-label="${saved?"Remove from saved":"Save reel"}">${saved?"◆":"◇"}<small>Save</small></button></div>
+  </article>`;
+}
 
 function renderGroups(){
   const groups=visibleGroups();
@@ -2323,14 +2395,20 @@ function renderProfile(){
 }
 
 let reelObserver=null;
+function pauseReelPlayback(){
+  reelObserver?.disconnect?.();reelObserver=null;
+  $(".baz-reel-view video").forEach(video=>video.pause());
+}
 async function hydrateMedia(root=document){
   reelObserver?.disconnect?.();
-  if("IntersectionObserver" in window&&state.settings.autoplay){
-    reelObserver=new IntersectionObserver(entries=>entries.forEach(entry=>{const video=entry.target;if(entry.isIntersecting&&entry.intersectionRatio>.55)video.play().catch(()=>{});else video.pause()}),{threshold:[0,.55,1]});
+  if("IntersectionObserver" in window&&state.settings.autoplay&&!matchMedia("(prefers-reduced-motion: reduce)").matches){
+    reelObserver=new IntersectionObserver(entries=>entries.forEach(entry=>{const video=entry.target;if(video.isConnected&&document.visibilityState==="visible"&&!$("#activeModalLayer")&&entry.isIntersecting&&entry.intersectionRatio>.55)video.play().catch(()=>{});else video.pause()}),{threshold:[0,.55,1]});
   }
+  const observer=reelObserver;
   const nodes=$$('[data-media-id],[data-inline-media]',root);
   await Promise.all(nodes.map(async node=>{
     const id=node.dataset.mediaId||node.dataset.inlineMedia;const item=await MediaDB.get(id);
+    if(node.isConnected===false)return;
     if(!item){node.innerHTML='<span class="media-loading">Media unavailable on this device</span>';return}
     let media;
     if(safeText(item.type).startsWith("video/")){
@@ -2338,7 +2416,8 @@ async function hydrateMedia(root=document){
       const inButton=node.tagName==="BUTTON";const inReel=Boolean(node.closest(".reel-card"));
       media.controls=!inButton;media.muted=inButton||inReel;media.loop=inReel;
       if(inButton){media.tabIndex=-1;media.setAttribute("aria-hidden","true")}
-      if(inReel&&state.settings.autoplay)reelObserver?.observe(media);
+      if(inReel)media.setAttribute("aria-label",item.alt||item.name||"Reel video");
+      if(inReel&&observer===reelObserver)observer?.observe(media);
       media.addEventListener("error",()=>{node.innerHTML='<div class="reel-fallback">🎬 This video format could not be played by this browser.<br><small>Try MP4/H.264 or WebM.</small></div>'},{once:true});
     }else{
       media=document.createElement("img");media.alt=item.alt||item.name||"Bazaar Art media";media.src=item.dataUrl;media.loading="lazy";media.decoding="async";
@@ -2351,6 +2430,7 @@ async function hydrateAvatars(root=document){const nodes=$$('[data-avatar-user]'
 
 let modalReturnFocus=null;
 function modal(title,body,footer='',wide=false,variant=''){
+  pauseReelPlayback();
   modalReturnFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
   const host=$('#modalHost');
   const isEntry=variant==='entry';
@@ -2784,6 +2864,7 @@ function deleteNotification(id){state.notifications=state.notifications.filter(i
 function handleAction(action,element){
   const id=element.dataset.id;
   const actions={
+    "reel-next":()=>changeReel(1),"reel-previous":()=>changeReel(-1),"reel-filter":()=>changeReelFilter(element.dataset.filter),
     "close-modal":()=>closeModal(),"create-profile":()=>openFirstRunProfile(),"create-post":()=>openComposer(element.dataset.kind||"post"),"create-story":()=>openCreateStory(),"open-story":()=>openStory(id),"delete-story":()=>deleteStory(id),
     "feed-filter":()=>{state.feedFilter=element.dataset.filter||"all";persist();renderView()},"quick-like":()=>{const post=postById(id);const active=(post?.reactions?.like||[]).includes(me().id);react(id,active?"":"like")},"reaction":()=>react(id,element.dataset.reaction),"comments":()=>{if(requireMe())openComments(id)},"share":()=>sharePost(id),"save-post":()=>toggleSave(id),"open-media":()=>openMedia(element.dataset.mediaId),"open-profile":()=>openPublicProfile(element.dataset.userId),"follow":()=>toggleFollow(element.dataset.userId),
     "post-menu":()=>openPostMenu(id),"edit-post":()=>openEditPost(id),"hide-post":()=>hidePost(id),"mute-user":()=>muteUser(element.dataset.userId),"block-user":()=>blockUser(element.dataset.userId),"report-post":()=>openReportPost(id),"delete-post":()=>deletePost(id),"delete-comment":()=>deleteComment(element.dataset.postId,id),
@@ -3318,6 +3399,7 @@ window.addEventListener("online",refreshLocalFeedIndicators);
 window.addEventListener("offline",refreshLocalFeedIndicators);
 document.addEventListener("visibilitychange",()=>{
   if(document.visibilityState==="visible")refreshLocalFeedIndicators();
+  else pauseReelPlayback();
 });
 setInterval(()=>{
   if(document.visibilityState==="visible")refreshLocalFeedIndicators();

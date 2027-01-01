@@ -16,7 +16,7 @@ const instrumented=script.slice(0,boot)+`
   hydrateAvatars=()=>{};hydrateMedia=()=>{};
   renderView=()=>{renders.view++};renderRightRail=()=>{renders.rail++};
   toast=(message,kind)=>messages.push({message,kind});
-  globalThis.fixture={state:()=>state,seedState,normalizeState,currentFeedPosts,liveConnectionState,renderLiveFeedNotice,recordLocalFeedUpdates,pruneFeedNotice,isSample,renderPostCard,renderPersonCard,renderDiscoverTile,renderReel,renderEventCard,actualHome,actualRail,refreshLocalFeedIndicators,shareData,copyText,handleAction,acceptWorkspaceSnapshot};
+  globalThis.fixture={state:()=>state,seedState,normalizeState,currentFeedPosts,liveConnectionState,renderLiveFeedNotice,recordLocalFeedUpdates,pruneFeedNotice,isSample,renderPostCard,renderPersonCard,renderDiscoverTile,renderReel,renderReels,currentReels,changeReel,changeReelFilter,renderEventCard,actualHome,actualRail,refreshLocalFeedIndicators,shareData,copyText,handleAction,acceptWorkspaceSnapshot};
 })();`;
 const key="bazaar_live_frontend_v1",now=Date.now();
 const members=[
@@ -102,5 +102,32 @@ function fixture(raw=base){
   assert.equal(f.messages.at(-1).message,"Share text copied");
   f.nav.share=async()=>{const error=Error("cancelled");error.name="AbortError";throw error};
   assert.equal(await f.api.shareData({title:"Fixture",text:"text"},"text"),false);
+}
+{
+  const data={...base,posts:[
+    post("old-reel","friend","public",{type:"reel",createdAt:now-100}),
+    post("new-reel","other","public",{type:"reel",createdAt:now}),
+    post("private-reel","other","private",{type:"reel"}),
+    post("blocked-reel","blocked","public",{type:"reel"}),
+    post("muted-reel","muted","public",{type:"reel"}),
+    post("hidden-reel","friend","public",{type:"reel",hiddenBy:["artist"]}),
+    post("ordinary-text","friend","public"),
+  ]};
+  const f=fixture(data),api=f.api;
+  assert.deepEqual(Array.from(api.currentReels(),p=>p.id),["new-reel","old-reel"]);
+  let html=api.renderReels();
+  assert.match(html,/Reel 1 of 2/);assert.match(html,/data-post-id="new-reel"/);
+  assert.doesNotMatch(html,/data-post-id="old-reel"|private-reel|blocked-reel|muted-reel|hidden-reel/);
+  assert.match(html,/Reel options/);assert.match(html,/Public in this workspace/);
+  api.changeReel(1);html=api.renderReels();assert.match(html,/Reel 2 of 2/);
+  assert.match(html,/data-post-id="old-reel"/);assert.doesNotMatch(html,/data-post-id="new-reel"/);
+  api.changeReel(1);assert.match(api.renderReels(),/Reel 2 of 2/);
+  api.changeReel(-1);assert.match(api.renderReels(),/Reel 1 of 2/);
+  api.changeReelFilter("following");assert.match(api.renderReels(),/Reel 1 of 1/);
+  assert.match(api.renderReels(),/data-post-id="old-reel"/);
+  f.update({...data,currentUserId:null});html=api.renderReels();
+  assert.match(html,/Reel 1 of 3/); // public hidden reel is visible to a guest, not the previous viewer
+  assert.match(html,/data-filter="following" disabled/);
+  api.changeReelFilter("following");assert.match(api.renderReels(),/Reel 1 of 3/);
 }
 console.log("BAZAAR_LIVE_FEED_INTEGRITY=PASS");
