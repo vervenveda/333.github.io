@@ -8,27 +8,30 @@ assert.ok(script,"Application script missing");
 const boot=script.indexOf("// Expected write failures already have a persistent user-visible warning.");
 assert.ok(boot>0,"Application startup boundary missing");
 const instrumented=script.slice(0,boot)+`
-  closeModal=renderView=renderRightRail=updateProfileChip=updateBadges=applySettings=setView=openFirstRunProfile=()=>{};
+  closeModal=()=>resetMediaDraft();
+  renderView=renderRightRail=updateProfileChip=updateBadges=applySettings=setView=openFirstRunProfile=()=>{};
   toast=(message,kind)=>messages.push({message,kind});
-  globalThis.fixture={state:()=>state,persist,assertWorkspaceUnchanged,deletePost,deleteStory,resetWorkspace,cleanOrphanMedia,pruneExpiredStories,exportWorkspaceFile,importWorkspaceFile,MediaDB,STATE_KEY,acceptWorkspaceSnapshot,blocked:()=>workspaceWriteBlocked};
+  globalThis.fixture={state:()=>state,persist,assertWorkspaceUnchanged,deletePost,deleteStory,resetWorkspace,cleanOrphanMedia,pruneExpiredStories,exportWorkspaceFile,importWorkspaceFile,MediaDB,STATE_KEY,acceptWorkspaceSnapshot,blocked:()=>workspaceWriteBlocked,prepareMediaFiles,prepareStoryMedia,publishPost,publishStory,resetMediaDraft,preparedMediaType,draft:()=>({pending:pendingMedia.slice(),preparing:mediaPreparing,saving:mediaSaving}),setReader:fn=>{fileToDataUrl=downscaleImage=fn}};
 })();`;
 
 const key="bazaar_live_frontend_v1";
 const base={currentUserId:"artist",users:[{id:"artist",name:"Fixture",handle:"artist",avatarMediaId:"shared",followers:[],following:[]}],posts:[{id:"post",authorId:"artist",text:"original",media:[{id:"shared",type:"image/png"}]}],stories:[{id:"story",userId:"artist",expiresAt:Date.now()+100000,items:[{mediaId:"shared"}]}]};
 function fixture({raw=JSON.stringify(base),readDenied=false,dialogOpen=false}={}){
   let data=raw, failure=null, writes=0;
-  const messages=[], warning={hidden:true}, listeners={};
+  const messages=[], warning={hidden:true}, listeners={},nodes=new Map();
+  for(const [id,value] of Object.entries({postText:"Caption",postAudience:"private",postTags:"art",postLocation:"Studio",storyTitle:"Story title",storyHours:"12"}))nodes.set("#"+id,{value});
+  for(const id of ["publishPostBtn","publishStoryBtn","postMedia","storyMedia","mediaDraftStatus","postMediaPreview"])nodes.set("#"+id,{disabled:false,textContent:"",innerHTML:"",querySelectorAll:()=>[]});
   const context=vm.createContext({
     messages,console,URL,confirm:()=>true,
     window:{addEventListener:(name,fn)=>(listeners[name]??=[]).push(fn)},
-    document:{querySelectorAll:()=>[],querySelector:selector=>selector==="#workspaceStorageWarning"?warning:selector==="#activeModalLayer"&&dialogOpen?{}:null,addEventListener(){}},
+    document:{querySelectorAll:()=>[],querySelector:selector=>selector==="#workspaceStorageWarning"?warning:selector==="#activeModalLayer"&&dialogOpen?{}:nodes.get(selector)||null,addEventListener(){}},
     localStorage:{
       getItem(){if(readDenied||failure==="read")throw Error("denied");return data},
       setItem(k,v){assert.equal(k,key);writes++;if(failure==="quota")throw Error("quota");if(failure!=="no-write")data=v},
     },setTimeout(){},setInterval(){},navigator:{onLine:true}
   });
   vm.runInContext(instrumented,context);
-  return {api:context.fixture,messages,warning,raw:()=>data,writes:()=>writes,fail:v=>failure=v,external:v=>data=v,listeners};
+  return {api:context.fixture,messages,warning,raw:()=>data,writes:()=>writes,fail:v=>failure=v,external:v=>data=v,listeners,nodes};
 }
 {
   const f=fixture();f.api.state().posts[0].text="saved";
@@ -127,4 +130,54 @@ for(const mode of ["quota","no-write","read"]){
   assert.equal(f.raw(),initial);assert.equal(f.api.state().posts.length,1);assert.equal(f.api.blocked(),true);
 }
 assert.doesNotMatch(script,/MediaDB\.(?:delete|clear)\s*\(/,"No automatic or uncoordinated physical media deletion");
+{
+  const f=fixture({dialogOpen:true}),api=f.api;
+  const file=(name,type="video/mp4",size=10)=>({name,type,size});
+  let finish;
+  api.setReader(()=>new Promise(resolve=>{finish=resolve}));
+  const slow=api.prepareMediaFiles([file("old.mp4")],"reel");
+  assert.equal(api.draft().preparing,true);
+  assert.equal(f.nodes.get("#publishPostBtn").disabled,true);
+  await api.publishPost("reel");
+  assert.equal(f.writes(),0,"Cannot save while preparation is active");
+  api.resetMediaDraft(); // closing or opening another composer
+  api.setReader(async()=>"data:image/jpeg;base64,AA==");
+  await api.prepareMediaFiles([file('new"<photo>.heic',"image/heic")],"post");
+  finish("data:video/mp4;base64,AA==");await slow;
+  assert.deepEqual(Array.from(api.draft().pending,m=>m.type),["image/jpeg"],"Late read never contaminates the new draft; converted type is truthful");
+  assert.match(f.nodes.get("#postMediaPreview").innerHTML,/new&amp;|new&quot;|new&#34;/);
+  assert.equal(f.nodes.get("#publishPostBtn").disabled,false);
+  api.setReader(async()=>"data:video/mp4;base64,AA==");
+  await api.prepareMediaFiles([file("second.mp4"),file("third.mp4"),file("fourth.mp4")],"post");
+  assert.equal(api.draft().pending.length,3);
+  assert.match(f.messages.at(-1).message,/Only 3/);
+  api.resetMediaDraft();
+  await api.prepareStoryMedia([file("bad.pdf","application/pdf"),file("empty.mp4","video/mp4",0),file("too-big.mp4","video/mp4",26*1024*1024)]);
+  assert.equal(api.draft().pending.length,0);
+  assert.throws(()=>api.preparedMediaType("data:text/html;base64,AA","image/png"),/Invalid/);
+  assert.throws(()=>api.preparedMediaType("data:video/mp4;base64,AA","image/png"),/Invalid/);
+  await api.prepareStoryMedia([file("story.mp4")]);
+  assert.equal(api.draft().pending.length,1);
+  let commitMedia;
+  api.MediaDB.put=()=>new Promise(resolve=>{commitMedia=resolve});
+  const saving=api.publishStory();
+  assert.equal(api.draft().saving,true);
+  await api.publishStory(); // duplicate click
+  api.resetMediaDraft();
+  commitMedia("retained");await saving;
+  assert.equal(f.writes(),0,"A cancelled save cannot publish story metadata");
+  assert.equal(api.state().stories[0].items.length,1);
+  await api.prepareMediaFiles([file("final.mp4")],"reel");
+  let release;
+  api.MediaDB.put=()=>new Promise(resolve=>{release=resolve});
+  const final=api.publishPost("reel");
+  f.nodes.get("#postText").value="Changed during save";
+  f.nodes.get("#postAudience").value="public";
+  release("final");await final;
+  const saved=JSON.parse(f.raw()).posts[0];
+  assert.equal(saved.text,"Caption");assert.equal(saved.audience,"private");
+  assert.equal(saved.media.length,1);assert.equal(f.writes(),1);
+  assert.equal(api.draft().pending.length,0);
+}
 console.log("BAZAAR_LIVE_PERSISTENCE=PASS");
+

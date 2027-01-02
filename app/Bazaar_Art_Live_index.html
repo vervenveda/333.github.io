@@ -2487,6 +2487,7 @@ async function hydrateAvatars(root=document){const nodes=$$('[data-avatar-user]'
 
 let modalReturnFocus=null;
 function modal(title,body,footer='',wide=false,variant=''){
+  resetMediaDraft();
   pauseReelPlayback();
   modalReturnFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
   const host=$('#modalHost');
@@ -2500,33 +2501,77 @@ function modal(title,body,footer='',wide=false,variant=''){
   layer.addEventListener('click',event=>{if(event.target===layer)closeModal()});
   setTimeout(()=>layer.querySelector('[autofocus],input:not([type="hidden"]),textarea,select,button,a[href]')?.focus(),0);
 }
-function closeModal(){const host=$('#modalHost');host.innerHTML='';document.body.classList.remove('no-scroll');modalReturnFocus?.focus?.();modalReturnFocus=null}
+function closeModal(){resetMediaDraft();const host=$('#modalHost');host.innerHTML='';document.body.classList.remove('no-scroll');modalReturnFocus?.focus?.();modalReturnFocus=null}
 
-let pendingMedia=[];
+let pendingMedia=[],mediaDraftGeneration=0,mediaPreparing=false,mediaSaving=false;
+const MAX_ATTACHMENT_BYTES=25*1024*1024;
+function resetMediaDraft(){mediaDraftGeneration++;pendingMedia=[];mediaPreparing=false;mediaSaving=false}
+function activeMediaDraft(generation,ownerId){
+  return generation===mediaDraftGeneration&&hasMember()&&me().id===ownerId&&Boolean($("#activeModalLayer"));
+}
+function syncMediaDraftControls(){
+  const busy=mediaPreparing||mediaSaving;
+  for(const selector of ["#publishPostBtn","#publishStoryBtn","#postMedia","#storyMedia"]){
+    const node=$(selector);if(node)node.disabled=busy;
+  }
+  for(const selector of ["#postText","#postAudience","#postGroup","#postLocation","#postTags","#storyTitle","#storyHours"]){
+    const node=$(selector);if(node)node.disabled=mediaSaving;
+  }
+  const status=$("#mediaDraftStatus");
+  if(status)status.textContent=mediaPreparing?"Preparing attachments…":mediaSaving?"Saving attachments on this device…":pendingMedia.length?pendingMedia.length+" attachment"+(pendingMedia.length===1?"":"s")+" ready":"No attachments selected";
+}
+function preparedMediaType(dataUrl,sourceType){
+  const match=typeof dataUrl==="string"&&dataUrl.match(/^data:((?:image|video)\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=])/i);
+  if(!match||match[1].split("/")[0].toLowerCase()!==sourceType.split("/")[0].toLowerCase())throw new Error("Invalid prepared media");
+  return match[1].toLowerCase();
+}
 function openComposer(kind="post",options={}){
   const current=requireParticipation("publish");if(!current)return;
-  pendingMedia=[];const groups=state.groups.filter(group=>group.memberIds.includes(current.id));
+  const groups=state.groups.filter(group=>group.memberIds.includes(current.id));
   const groupOptions=groups.map(group=>`<option value="${esc(group.id)}">${esc(group.name)}</option>`).join("");
-  modal(kind==="reel"?"Create reel":"Create post",`<div class="form-grid"><div class="field"><label for="postText">Caption or post</label><textarea id="postText" maxlength="5000" placeholder="What would you like to share?"></textarea><div class="helper"><span id="postCount">0</span>/5000</div></div><div class="form-grid two"><div class="field"><label for="postAudience">Audience</label><select id="postAudience"><option value="public">Public in this workspace</option><option value="followers">Local followers</option>${groups.length?'<option value="group">A group</option>':""}<option value="private">Only me</option></select></div><div class="field" id="postGroupField" hidden><label for="postGroup">Group</label><select id="postGroup">${groupOptions}</select></div></div><div class="form-grid two"><div class="field"><label for="postLocation">Location (optional)</label><input id="postLocation" maxlength="100"></div><div class="field"><label for="postTags">Tags</label><input id="postTags" maxlength="240" placeholder="art, studio, community"></div></div><div class="field"><label for="postMedia">${kind==="reel"?"Video, GIF, or image":"Up to three photos or short videos"}</label><input id="postMedia" type="file" accept="image/*,video/*" multiple><div class="helper">Images are resized when appropriate. Videos are limited to 25 MB each and remain on this device until a backend is connected.</div><div class="preview-strip" id="postMediaPreview"></div></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="publishPostBtn" type="button">Save post locally</button>`);
+  modal(kind==="reel"?"Create reel":"Create post",`<div class="form-grid"><div class="field"><label for="postText">Caption or post</label><textarea id="postText" maxlength="5000" placeholder="What would you like to share?"></textarea><div class="helper"><span id="postCount">0</span>/5000</div></div><div class="form-grid two"><div class="field"><label for="postAudience">Audience</label><select id="postAudience"><option value="public">Public in this workspace</option><option value="followers">Local followers</option>${groups.length?'<option value="group">A group</option>':""}<option value="private">Only me</option></select></div><div class="field" id="postGroupField" hidden><label for="postGroup">Group</label><select id="postGroup">${groupOptions}</select></div></div><div class="form-grid two"><div class="field"><label for="postLocation">Location (optional)</label><input id="postLocation" maxlength="100"></div><div class="field"><label for="postTags">Tags</label><input id="postTags" maxlength="240" placeholder="art, studio, community"></div></div><div class="field"><label for="postMedia">${kind==="reel"?"Video, GIF, or image":"Up to three photos or short videos"}</label><input id="postMedia" type="file" accept="image/*,video/*" multiple><div class="helper">Up to three attachments, 25 MB each. Images may be resized; files stay on this device. Select again to add more within the limit.</div><p class="helper" id="mediaDraftStatus" role="status" aria-live="polite">No attachments selected</p><div class="preview-strip" id="postMediaPreview"></div></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="publishPostBtn" type="button">Save post locally</button>`);
   $("#postText").addEventListener("input",event=>$("#postCount").textContent=event.target.value.length);
   $("#postAudience").addEventListener("change",event=>$("#postGroupField").hidden=event.target.value!=="group");
-  $("#postMedia").addEventListener("change",event=>prepareMediaFiles(Array.from(event.target.files),kind));
+  $("#postMedia").addEventListener("change",event=>{const files=Array.from(event.target.files||[]);event.target.value="";prepareMediaFiles(files,kind)});
   if(options.audience){$("#postAudience").value=options.audience;$("#postGroupField").hidden=options.audience!=="group"}
   if(options.groupId&&$("#postGroup"))$("#postGroup").value=options.groupId;
   $("#publishPostBtn").addEventListener("click",()=>publishPost(kind));
 }
-async function prepareMediaFiles(files,kind){
+async function prepareMediaFiles(files,kind){return prepareComposerMedia(files,3)}
+async function prepareComposerMedia(files,limit){
+  if(!files.length||mediaPreparing||mediaSaving||!hasMember()||!$("#activeModalLayer"))return;
+  const generation=mediaDraftGeneration,ownerId=me().id,available=Math.max(0,limit-pendingMedia.length);
+  if(files.length>available)toast("Only "+limit+" attachments can be added to this draft.","error");
+  if(!available)return;
+  mediaPreparing=true;syncMediaDraftControls();renderPendingMedia();
   const accepted=[];
-  for(const file of files.slice(0,3)){
-    if(!file.type.startsWith("image/")&&!file.type.startsWith("video/")){toast(`${file.name} is not a supported image or video.`,"error");continue}
-    if(file.size>25*1024*1024){toast(`${file.name} is larger than 25 MB.`,"error");continue}
-    try{const dataUrl=file.type==="image/gif"?await fileToDataUrl(file):file.type.startsWith("image/")?await downscaleImage(file,1800,.86):await fileToDataUrl(file);accepted.push({id:uid("m"),type:file.type||"application/octet-stream",name:file.name,dataUrl,createdAt:now()})}catch{toast(`Could not read ${file.name}.`,"error")}
+  try{
+    for(const file of files.slice(0,available)){
+      if(!activeMediaDraft(generation,ownerId))return;
+      const sourceType=safeText(file.type).toLowerCase();
+      if(!sourceType.startsWith("image/")&&!sourceType.startsWith("video/")){toast(file.name+" is not a supported image or video.","error");continue}
+      if(!Number.isFinite(file.size)||file.size<=0||file.size>MAX_ATTACHMENT_BYTES){toast(file.name+" must be a non-empty file of 25 MB or less.","error");continue}
+      try{
+        const dataUrl=sourceType==="image/gif"?await fileToDataUrl(file):sourceType.startsWith("image/")?await downscaleImage(file,1800,.86):await fileToDataUrl(file);
+        if(!activeMediaDraft(generation,ownerId))return;
+        const type=preparedMediaType(dataUrl,sourceType);
+        accepted.push({id:uid("m"),type,name:safeText(file.name),dataUrl,createdAt:now()});
+      }catch{if(activeMediaDraft(generation,ownerId))toast("Could not prepare "+file.name+".","error")}
+    }
+    if(activeMediaDraft(generation,ownerId))pendingMedia.push(...accepted);
+  }finally{
+    if(activeMediaDraft(generation,ownerId)){mediaPreparing=false;syncMediaDraftControls();renderPendingMedia()}
   }
-  pendingMedia=accepted;renderPendingMedia();
 }
-function renderPendingMedia(){const wrap=$('#postMediaPreview');if(!wrap)return;wrap.innerHTML=pendingMedia.map((m,i)=>`<div class="preview-item">${m.type.startsWith('video/')?`<video src="${m.dataUrl}" muted></video>`:`<img src="${m.dataUrl}" alt="">`}<button class="remove-media" data-index="${i}" aria-label="Remove media">×</button></div>`).join('');$$('.remove-media',wrap).forEach(b=>b.addEventListener('click',()=>{pendingMedia.splice(Number(b.dataset.index),1);renderPendingMedia()}))}
-function fileToDataUrl(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.readAsDataURL(file)})}
-function downscaleImage(file,maxSide=1800,quality=.86){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>{const image=new Image();image.onload=()=>{let width=image.width,height=image.height,scale=Math.min(1,maxSide/Math.max(width,height));width=Math.max(1,Math.round(width*scale));height=Math.max(1,Math.round(height*scale));const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;const context=canvas.getContext('2d');context.drawImage(image,0,0,width,height);const outputType=file.type==='image/png'?'image/png':file.type==='image/webp'?'image/webp':'image/jpeg';resolve(canvas.toDataURL(outputType,quality))};image.onerror=reject;image.src=reader.result};reader.onerror=reject;reader.readAsDataURL(file)})}
+function renderPendingMedia(){
+  const wrap=$("#postMediaPreview");if(!wrap)return;
+  const busy=mediaPreparing||mediaSaving;
+  wrap.innerHTML=pendingMedia.map((m,i)=>`<div class="preview-item">${m.type.startsWith("video/")?`<video src="${esc(m.dataUrl)}" muted playsinline preload="metadata" aria-label="${esc(m.name)}"></video>`:`<img src="${esc(m.dataUrl)}" alt="${esc(m.name)}">`}<button type="button" class="remove-media" data-index="${i}" aria-label="Remove ${esc(m.name||"attachment")}" ${busy?"disabled":""}>×</button></div>`).join("");
+  $$('.remove-media',wrap).forEach(button=>button.addEventListener("click",()=>{if(mediaPreparing||mediaSaving)return;pendingMedia.splice(Number(button.dataset.index),1);renderPendingMedia();syncMediaDraftControls()}));
+}
+
+function fileToDataUrl(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onabort=()=>reject(new Error("File read cancelled"));r.readAsDataURL(file)})}
+function downscaleImage(file,maxSide=1800,quality=.86){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>{const image=new Image();image.onload=()=>{try{let width=image.width,height=image.height,scale=Math.min(1,maxSide/Math.max(width,height));width=Math.max(1,Math.round(width*scale));height=Math.max(1,Math.round(height*scale));const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;const context=canvas.getContext('2d');context.drawImage(image,0,0,width,height);const outputType=file.type==='image/png'?'image/png':file.type==='image/webp'?'image/webp':'image/jpeg';resolve(canvas.toDataURL(outputType,quality))}catch(error){reject(error)}};image.onerror=reject;image.src=reader.result};reader.onerror=reject;reader.onabort=()=>reject(new Error("Image read cancelled"));reader.readAsDataURL(file)})}
 /* Local-only composition safety: conservative patterns, no network calls.
  * Contextual language is never sufficient proof of hate or harassment.
  * This does not replace reporting, human review, or server-side enforcement.
@@ -2552,19 +2597,35 @@ const BazaarCompositionSafety=Object.freeze({
 });
 
 async function publishPost(kind){
+  if(mediaPreparing||mediaSaving)return;
   const current=requireParticipation("publish");if(!current)return;
-  const text=$("#postText").value.trim();if(text&&!BazaarCompositionSafety.confirm(text))return;if(!text&&!pendingMedia.length){toast("Add a caption or media before publishing.","error");return}
-  const audience=$("#postAudience").value;const groupId=audience==="group"?$("#postGroup")?.value:null;
-  if(audience==="group"&&!state.groups.some(group=>group.id===groupId&&group.memberIds.includes(current.id))){toast("Choose a group you belong to.","error");return}
-  const button=$("#publishPostBtn");button.disabled=true;button.textContent="Saving…";const media=[];const beforeWrite=observedWorkspaceRaw;
+  const generation=mediaDraftGeneration,ownerId=current.id;
+  if(!activeMediaDraft(generation,ownerId))return;
+  const text=$("#postText").value.trim();if(text&&!BazaarCompositionSafety.confirm(text))return;
+  const attachments=pendingMedia.slice();
+  if(!text&&!attachments.length){toast("Add a caption or media before publishing.","error");return}
+  const audience=$("#postAudience").value,groupId=audience==="group"?$("#postGroup")?.value:null;
+  if(!["public","followers","group","private"].includes(audience))return toast("Choose a valid audience.","error");
+  if(audience==="group"&&!state.groups.some(group=>group.id===groupId&&group.memberIds.includes(ownerId))){toast("Choose a group you belong to.","error");return}
+  const typedTags=$("#postTags").value.split(",").map(tag=>tag.trim().replace(/^#/,"").replace(/[^\p{L}\p{N}_-]/gu,"")).filter(Boolean);
+  const location=$("#postLocation").value.trim(),tags=Array.from(new Set([...tagsFromText(text),...typedTags])).slice(0,12);
+  const button=$("#publishPostBtn");mediaSaving=true;button.textContent="Saving…";syncMediaDraftControls();renderPendingMedia();
+  const media=[],beforeWrite=observedWorkspaceRaw;
   try{
     assertWorkspaceUnchanged(beforeWrite);
-    for(const item of pendingMedia){await MediaDB.put(item);media.push({id:item.id,type:item.type,name:item.name})}
+    for(const item of attachments){
+      if(!activeMediaDraft(generation,ownerId))return;
+      await MediaDB.put(item);media.push({id:item.id,type:item.type,name:item.name});
+    }
+    if(!activeMediaDraft(generation,ownerId))return;
     assertWorkspaceUnchanged(beforeWrite);
-    const typedTags=$("#postTags").value.split(",").map(tag=>tag.trim().replace(/^#/,"").replace(/[^\p{L}\p{N}_-]/gu,"")).filter(Boolean);
-    const post={id:uid("p"),authorId:current.id,type:kind,text,createdAt:now(),editedAt:null,audience,groupId,location:$("#postLocation").value.trim(),tags:Array.from(new Set([...tagsFromText(text),...typedTags])).slice(0,12),media,reactions:{like:[],love:[],fire:[],applause:[]},comments:[],savedBy:[],hiddenBy:[],reportedBy:[],shareCount:0};
+    const post={id:uid("p"),authorId:ownerId,type:kind,text,createdAt:now(),editedAt:null,audience,groupId,location,tags,media,reactions:{like:[],love:[],fire:[],applause:[]},comments:[],savedBy:[],hiddenBy:[],reportedBy:[],shareCount:0};
     state.posts.unshift(post);persist();
-  }catch(error){button.disabled=false;button.textContent="Save post locally";if(!(error instanceof WorkspaceWriteError))toast("The post could not be saved. Prepared media is retained.","error");return}
+  }catch(error){
+    if(activeMediaDraft(generation,ownerId)&&!(error instanceof WorkspaceWriteError))toast("The post could not be saved. Prepared media is retained.","error");return
+  }finally{
+    if(activeMediaDraft(generation,ownerId)){mediaSaving=false;button.textContent="Save post locally";syncMediaDraftControls();renderPendingMedia()}
+  }
   closeModal();setView(kind==="reel"?"reels":"home");toast("Saved on this device.","success");
 }
 
@@ -2580,40 +2641,39 @@ function openStory(id){
   async function renderSlide(){const item=items[index],host=$("#storySlide");host.innerHTML=`<div class="story-slide"><div class="story-caption">${esc(item.title||story.title||"Story")}</div>${item.mediaId?`<div data-inline-media="${esc(item.mediaId)}"><span class="media-loading">Loading story…</span></div>`:`<div class="story-text-fallback">✨ ${esc(item.title||story.title||"Story")}</div>`}</div>`;$("#storyDots").innerHTML=items.map((_,itemIndex)=>`<span class="${itemIndex===index?'active':''}"></span>`).join("");await hydrateMedia(host)}
   $(".story-prev").onclick=()=>{index=(index-1+items.length)%items.length;renderSlide()};$(".story-next").onclick=()=>{index=(index+1)%items.length;renderSlide()};renderSlide();
 }
-function openCreateStory(){if(!requireParticipation("share a story"))return;pendingMedia=[];modal('Create story',`<div class="form-grid"><div class="field"><label for="storyTitle">Story caption</label><input id="storyTitle" maxlength="160" placeholder="What is happening?"></div><div class="field"><label for="storyMedia">Photo or short video</label><input id="storyMedia" type="file" accept="image/*,video/*" multiple><div class="preview-strip" id="postMediaPreview"></div></div><div class="field"><label for="storyHours">Visible for</label><select id="storyHours"><option value="24">24 hours</option><option value="12">12 hours</option><option value="6">6 hours</option></select></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="publishStoryBtn" type="button">Save story locally</button>`);$('#storyMedia').addEventListener('change',e=>prepareStoryMedia(Array.from(e.target.files)));$('#publishStoryBtn').addEventListener('click',publishStory)}
+function openCreateStory(){if(!requireParticipation("share a story"))return;modal('Create story',`<div class="form-grid"><div class="field"><label for="storyTitle">Story caption</label><input id="storyTitle" maxlength="160" placeholder="What is happening?"></div><div class="field"><label for="storyMedia">Photo or short video</label><input id="storyMedia" type="file" accept="image/*,video/*" multiple><div class="helper">Up to six attachments, 25 MB each. Saved on this device.</div><p class="helper" id="mediaDraftStatus" role="status" aria-live="polite">No attachments selected</p><div class="preview-strip" id="postMediaPreview"></div></div><div class="field"><label for="storyHours">Visible for</label><select id="storyHours"><option value="24">24 hours</option><option value="12">12 hours</option><option value="6">6 hours</option></select></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="publishStoryBtn" type="button">Save story locally</button>`);$('#storyMedia').addEventListener('change',e=>{const files=Array.from(e.target.files||[]);e.target.value='';prepareStoryMedia(files)});$('#publishStoryBtn').addEventListener('click',publishStory)}
 
-async function prepareStoryMedia(files){
-  const accepted=[];
-  for(const file of files.slice(0,6)){
-    if(file.size>25*1024*1024){toast(`${file.name} is larger than 25 MB.`,'error');continue}
-    try{
-      const dataUrl=file.type.startsWith('image/')?await preserveAnimatedImage(file):await fileToDataUrl(file);
-      accepted.push({id:uid('m'),type:file.type||'application/octet-stream',name:file.name,dataUrl,createdAt:now()});
-    }catch{toast(`Could not read ${file.name}.`,'error')}
-  }
-  pendingMedia=accepted;
-  renderPendingMedia();
-}
-async function preserveAnimatedImage(file){
-  if(file.type==='image/gif')return fileToDataUrl(file);
-  return downscaleImage(file,1800,.86);
-}
-
+async function prepareStoryMedia(files){return prepareComposerMedia(files,6)}
 async function publishStory(){
-  const current=requireParticipation("share a story");if(!current)return;const title=$("#storyTitle").value.trim();if(!title&&!pendingMedia.length){toast("Add a caption or media.","error");return}
-  const button=$("#publishStoryBtn");button.disabled=true;button.textContent="Saving…";const items=[];const beforeWrite=observedWorkspaceRaw;
+  if(mediaPreparing||mediaSaving)return;
+  const current=requireParticipation("share a story");if(!current)return;
+  const generation=mediaDraftGeneration,ownerId=current.id;
+  if(!activeMediaDraft(generation,ownerId))return;
+  const title=$("#storyTitle").value.trim(),attachments=pendingMedia.slice(),hours=Number($("#storyHours").value)||24;
+  if(!title&&!attachments.length){toast("Add a caption or media.","error");return}
+  const button=$("#publishStoryBtn");mediaSaving=true;button.textContent="Saving…";syncMediaDraftControls();renderPendingMedia();
+  const items=[],beforeWrite=observedWorkspaceRaw;
   try{
     assertWorkspaceUnchanged(beforeWrite);
-    for(const media of pendingMedia){await MediaDB.put(media);items.push({id:uid("si"),title:title||media.name||"Story",mediaId:media.id,createdAt:now()})}
+    for(const media of attachments){
+      if(!activeMediaDraft(generation,ownerId))return;
+      await MediaDB.put(media);items.push({id:uid("si"),title:title||media.name||"Story",mediaId:media.id,createdAt:now()});
+    }
+    if(!activeMediaDraft(generation,ownerId))return;
     assertWorkspaceUnchanged(beforeWrite);
-    if(!items.length)items.push({id:uid("si"),title:title||"New story",mediaId:null,createdAt:now()});const hours=Number($("#storyHours").value)||24;
-    const existing=state.stories.find(story=>story.userId===current.id&&story.expiresAt>now());
+    if(!items.length)items.push({id:uid("si"),title:title||"New story",mediaId:null,createdAt:now()});
+    const existing=state.stories.find(story=>story.userId===ownerId&&story.expiresAt>now());
     if(existing){existing.items=Array.isArray(existing.items)?existing.items:[];existing.items.push(...items);existing.title=title||existing.title;existing.createdAt=now();existing.expiresAt=now()+hours*3600000;existing.viewedBy=[]}
-    else state.stories.unshift({id:uid("s"),userId:current.id,title:title||"New story",createdAt:now(),expiresAt:now()+hours*3600000,items,viewedBy:[]});
+    else state.stories.unshift({id:uid("s"),userId:ownerId,title:title||"New story",createdAt:now(),expiresAt:now()+hours*3600000,items,viewedBy:[]});
     persist();
-  }catch(error){button.disabled=false;button.textContent="Save story locally";if(!(error instanceof WorkspaceWriteError))toast("The story could not be saved. Prepared media is retained.","error");return}
+  }catch(error){
+    if(activeMediaDraft(generation,ownerId)&&!(error instanceof WorkspaceWriteError))toast("The story could not be saved. Prepared media is retained.","error");return
+  }finally{
+    if(activeMediaDraft(generation,ownerId)){mediaSaving=false;button.textContent="Save story locally";syncMediaDraftControls();renderPendingMedia()}
+  }
   closeModal();setView("home");toast("Story saved on this device.","success");
 }
+
 async function deleteStory(id){
   const current=requireMe();if(!current)return;const story=state.stories.find(item=>item.id===id);if(!story||story.userId!==current.id)return;if(!confirm("Delete this local story? Its media will be retained to protect shared artwork."))return;
   state.stories=state.stories.filter(item=>item.id!==id);persist();closeModal();renderView();toast("Story deleted. Media retained.","success");
