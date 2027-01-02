@@ -1976,7 +1976,8 @@ function updateProfileChip(){
   const u=me();
   $('#profileChipName').textContent=u.name;
   $('#profileChipHandle').textContent='@'+u.handle;
-  const avatar=$('#profileChipAvatar');avatar.textContent=initials(u.name);if(u.avatarMediaId)MediaDB.get(u.avatarMediaId).then(item=>{if(item?.dataUrl){const image=document.createElement('img');image.src=item.dataUrl;image.alt='';avatar.replaceChildren(image)}});
+  const avatar=$("#profileChipAvatar");avatar.textContent=initials(u.name);
+  if(u.avatarMediaId)MediaDB.get(u.avatarMediaId).then(item=>{if(hasMember()&&me().id===u.id&&me().avatarMediaId===u.avatarMediaId&&usableMedia(item)&&item.type.startsWith("image/")){const image=document.createElement("img");image.src=item.dataUrl;image.alt="";avatar.replaceChildren(image)}});
 }
 
 
@@ -2443,7 +2444,7 @@ function renderChannelHeader(user,ownerDashboard=false){
 function renderPublicChannel(user,tab="posts",limit=CHANNEL_BATCH_SIZE){
   if(!user||user.id==="unknown"||isBlocked(user.id))return "";
   const safeTab=CHANNEL_TABS.some(([key])=>key===tab)?tab:"posts";
-  return `<section class="baz-channel" aria-label="Creator channel">${renderChannelHeader(user)}${canViewPrivateProfile(user)?renderChannelContent(user,safeTab,false,limit):""}</section>`;
+  return `<section class="baz-channel" data-baz-readonly-media aria-label="Creator channel">${renderChannelHeader(user)}${canViewPrivateProfile(user)?renderChannelContent(user,safeTab,false,limit):""}</section>`;
 }
 function renderProfile(){
   if(!hasMember())return `<div class="empty"><div style="font-size:2.5rem">🎨</div><h2>Create or import your Bazaar Art Live profile</h2><p>Use HOLLO enrollment for a shared identity, or create a separate local art profile.</p><button class="primary-btn" data-action="create-profile">Create or Import Profile</button></div>`;
@@ -2451,6 +2452,33 @@ function renderProfile(){
   return `<section class="baz-channel" aria-label="Your creator channel">${renderChannelHeader(user,true)}${renderChannelContent(user,tab,true)}</section>`;
 }
 
+// Local presentation boundary: media ids alone never establish permission.
+function canViewPostMedia(postId,mediaId){
+  if(!postId||!mediaId)return false;
+  const post=visiblePosts().find(item=>item.id===postId);
+  return Boolean(post?.media?.some(item=>item?.id===mediaId));
+}
+function canViewStoryMedia(storyId,mediaId){
+  if(!storyId||!mediaId)return false;
+  const story=state.stories.find(item=>item.id===storyId);
+  if(!story||story.expiresAt<=now()||isBlocked(story.userId)||isMuted(story.userId)||!canViewPrivateProfile(userById(story.userId)))return false;
+  return story.items?.length?story.items.some(item=>item?.mediaId===mediaId):story.mediaId===mediaId;
+}
+function canViewMediaInNode(node,id){
+  const postId=node.closest("[data-post-id]")?.dataset.postId;
+  const storyId=node.closest("[data-story-id]")?.dataset.storyId;
+  return postId?canViewPostMedia(postId,id):storyId?canViewStoryMedia(storyId,id):false;
+}
+function canDownloadPostMedia(postId,mediaId){
+  return hasMember()&&postById(postId)?.authorId===me().id&&canViewPostMedia(postId,mediaId);
+}
+function mediaReadContext(){return {viewer:state.currentUserId,view:state.activeView,raw:observedWorkspaceRaw,dialog:mediaDraftGeneration}}
+function sameMediaReadContext(context){
+  return context.viewer===state.currentUserId&&context.view===state.activeView&&context.raw===observedWorkspaceRaw&&context.dialog===mediaDraftGeneration;
+}
+function usableMedia(item){
+  try{return Boolean(item&&preparedMediaType(item.dataUrl,safeText(item.type)))}catch{return false}
+}
 let reelObserver=null;
 function pauseReelPlayback(){
   reelObserver?.disconnect?.();reelObserver=null;
@@ -2464,9 +2492,14 @@ async function hydrateMedia(root=document){
   const observer=reelObserver;
   const nodes=$$('[data-media-id],[data-inline-media]',root);
   await Promise.all(nodes.map(async node=>{
-    const id=node.dataset.mediaId||node.dataset.inlineMedia;const item=await MediaDB.get(id);
-    if(node.isConnected===false)return;
-    if(!item){node.innerHTML='<span class="media-loading">Media unavailable on this device</span>';return}
+    // Discover tiles have a nested media placeholder; hydrate it only once.
+    if(node.querySelector("[data-inline-media]"))return;
+    const id=node.dataset.mediaId||node.dataset.inlineMedia,viewer=state.currentUserId;
+    if(!canViewMediaInNode(node,id)){node.textContent="Media not available in this view";return}
+    const item=await MediaDB.get(id);
+    if(node.isConnected===false||viewer!==state.currentUserId)return;
+    if(!canViewMediaInNode(node,id)){node.textContent="Media not available in this view";return}
+    if(!usableMedia(item)){node.innerHTML='<span class="media-loading">Media unavailable on this device</span>';return}
     let media;
     if(safeText(item.type).startsWith("video/")){
       media=document.createElement("video");media.playsInline=true;media.preload="metadata";media.src=item.dataUrl;
@@ -2483,7 +2516,16 @@ async function hydrateMedia(root=document){
   }));
 }
 
-async function hydrateAvatars(root=document){const nodes=$$('[data-avatar-user]',root);await Promise.all(nodes.map(async n=>{const u=userById(n.dataset.avatarUser);if(!u.avatarMediaId)return;const item=await MediaDB.get(u.avatarMediaId);if(item?.dataUrl){const img=document.createElement('img');img.src=item.dataUrl;img.alt='';n.replaceChildren(img)}}))}
+async function hydrateAvatars(root=document){
+  const nodes=$$('[data-avatar-user]',root);
+  await Promise.all(nodes.map(async node=>{
+    const user=userById(node.dataset.avatarUser),id=user.avatarMediaId,viewer=state.currentUserId;
+    if(!id||isBlocked(user.id)||!canViewPrivateProfile(user))return;
+    const item=await MediaDB.get(id),latest=userById(user.id);
+    if(node.isConnected===false||viewer!==state.currentUserId||latest.avatarMediaId!==id||isBlocked(user.id)||!canViewPrivateProfile(latest)||!usableMedia(item)||!item.type.startsWith("image/"))return;
+    const image=document.createElement("img");image.src=item.dataUrl;image.alt="";node.replaceChildren(image);
+  }));
+}
 
 let modalReturnFocus=null;
 function modal(title,body,footer='',wide=false,variant=''){
@@ -2637,8 +2679,8 @@ function openStory(id){
   const story=state.stories.find(item=>item.id===id);if(!story||story.expiresAt<=now()||isBlocked(story.userId)||isMuted(story.userId)||!canViewPrivateProfile(userById(story.userId)))return;
   const user=userById(story.userId);story.viewedBy=Array.isArray(story.viewedBy)?story.viewedBy:[];if(hasMember()&&!story.viewedBy.includes(me().id))story.viewedBy.push(me().id);persist();
   const items=story.items?.length?story.items:[{id:uid("legacyStory"),title:story.title,mediaId:story.mediaId,createdAt:story.createdAt}];let index=0;
-  modal(`${user.name} · Story${sampleSuffix("stories",story)}`,`<div class="story-viewer"><button class="story-nav story-prev" type="button" aria-label="Previous story slide">‹</button><div id="storySlide"></div><button class="story-nav story-next" type="button" aria-label="Next story slide">›</button><div class="story-dots" id="storyDots"></div></div>`,hasMember()&&story.userId===me().id?`<button class="danger-btn" data-action="delete-story" data-id="${esc(story.id)}">Delete My Story</button>`:"",true);
-  async function renderSlide(){const item=items[index],host=$("#storySlide");host.innerHTML=`<div class="story-slide"><div class="story-caption">${esc(item.title||story.title||"Story")}</div>${item.mediaId?`<div data-inline-media="${esc(item.mediaId)}"><span class="media-loading">Loading story…</span></div>`:`<div class="story-text-fallback">✨ ${esc(item.title||story.title||"Story")}</div>`}</div>`;$("#storyDots").innerHTML=items.map((_,itemIndex)=>`<span class="${itemIndex===index?'active':''}"></span>`).join("");await hydrateMedia(host)}
+  modal(`${user.name} · Story${sampleSuffix("stories",story)}`,`<div class="story-viewer" data-baz-readonly-media><button class="story-nav story-prev" type="button" aria-label="Previous story slide">‹</button><div id="storySlide"></div><button class="story-nav story-next" type="button" aria-label="Next story slide">›</button><div class="story-dots" id="storyDots"></div></div>`,hasMember()&&story.userId===me().id?`<button class="danger-btn" data-action="delete-story" data-id="${esc(story.id)}">Delete My Story</button>`:"",true);
+  async function renderSlide(){const item=items[index],host=$("#storySlide");host.innerHTML=`<div class="story-slide" data-story-id="${esc(story.id)}"><div class="story-caption">${esc(item.title||story.title||"Story")}</div>${item.mediaId?`<div data-inline-media="${esc(item.mediaId)}"><span class="media-loading">Loading story…</span></div>`:`<div class="story-text-fallback">✨ ${esc(item.title||story.title||"Story")}</div>`}</div>`;$("#storyDots").innerHTML=items.map((_,itemIndex)=>`<span class="${itemIndex===index?'active':''}"></span>`).join("");await hydrateMedia(host)}
   $(".story-prev").onclick=()=>{index=(index-1+items.length)%items.length;renderSlide()};$(".story-next").onclick=()=>{index=(index+1)%items.length;renderSlide()};renderSlide();
 }
 function openCreateStory(){if(!requireParticipation("share a story"))return;modal('Create story',`<div class="form-grid"><div class="field"><label for="storyTitle">Story caption</label><input id="storyTitle" maxlength="160" placeholder="What is happening?"></div><div class="field"><label for="storyMedia">Photo or short video</label><input id="storyMedia" type="file" accept="image/*,video/*" multiple><div class="helper">Up to six attachments, 25 MB each. Saved on this device.</div><p class="helper" id="mediaDraftStatus" role="status" aria-live="polite">No attachments selected</p><div class="preview-strip" id="postMediaPreview"></div></div><div class="field"><label for="storyHours">Visible for</label><select id="storyHours"><option value="24">24 hours</option><option value="12">12 hours</option><option value="6">6 hours</option></select></div></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="publishStoryBtn" type="button">Save story locally</button>`);$('#storyMedia').addEventListener('change',e=>{const files=Array.from(e.target.files||[]);e.target.value='';prepareStoryMedia(files)});$('#publishStoryBtn').addEventListener('click',publishStory)}
@@ -2713,14 +2755,31 @@ async function shareData(data,fallbackText){
   return copyText(fallbackText||[data.title,data.text,data.url].filter(Boolean).join("\n"),"Share text copied");
 }
 
-function openMedia(id){
-  MediaDB.get(id).then(item=>{
-    if(!item)return toast('This media item is not available on this device.','error');
-    const media=item.type.startsWith('video/')
-      ?`<video controls autoplay playsinline style="width:100%;max-height:72vh;background:#05060b" src="${esc(item.dataUrl)}"></video>`
-      :`<img style="width:100%;max-height:72vh;object-fit:contain;background:#05060b" src="${esc(item.dataUrl)}" alt="${esc(item.alt||item.name||'Bazaar Art media')}">`;
-    modal(item.name||'Bazaar Art Media',media,'',true);
-  });
+async function openMedia(id,postId){
+  if(!canViewPostMedia(postId,id))return toast("This attachment is not available to the current profile.","error");
+  const context=mediaReadContext(),item=await MediaDB.get(id);
+  if(!sameMediaReadContext(context)||!canViewPostMedia(postId,id))return;
+  if(!usableMedia(item))return toast("This media item is not available on this device.","error");
+  const media=item.type.startsWith("video/")
+    ?`<video controls playsinline preload="metadata" style="width:100%;max-height:72vh;background:#05060b" src="${esc(item.dataUrl)}"></video>`
+    :`<img style="width:100%;max-height:72vh;object-fit:contain;background:#05060b" src="${esc(item.dataUrl)}" alt="${esc(item.alt||item.name||"Bazaar Art media")}">`;
+  const footer=canDownloadPostMedia(postId,id)?`<button type="button" class="primary-btn" data-action="download-own-media" data-id="${esc(id)}" data-source-post="${esc(postId)}">Download my attachment</button>`:"";
+  modal(item.name||"Bazaar Art Media",`<div data-baz-readonly-media>${media}</div>`,footer,true);
+}
+function mediaDownloadName(item){
+  const mime=preparedMediaType(item.dataUrl,safeText(item.type));
+  const extensions={"image/jpeg":"jpg","image/png":"png","image/gif":"gif","image/webp":"webp","image/avif":"avif","image/svg+xml":"svg","video/mp4":"mp4","video/webm":"webm","video/quicktime":"mov","video/x-matroska":"mkv","video/ogg":"ogv"};
+  const ext=extensions[mime]||mime.split("/")[1].replace(/[^a-z0-9]/g,"").slice(0,12)||"bin";
+  const base=safeText(item.name).replace(/\.[^.]+$/,"").replace(/[\\/:*?"<>|\x00-\x1f]/g,"_").replace(/^\.+/,"").trim().slice(0,100)||"BAZ-attachment";
+  return base+"."+ext;
+}
+async function downloadOwnMedia(id,postId){
+  if(!canDownloadPostMedia(postId,id))return toast("Only the creator of this visible post can download its attachment here.","error");
+  const context=mediaReadContext(),item=await MediaDB.get(id);
+  if(!sameMediaReadContext(context)||!canDownloadPostMedia(postId,id))return;
+  if(!usableMedia(item))return toast("This attachment is not available on this device.","error");
+  const link=document.createElement("a");link.href=item.dataUrl;link.download=mediaDownloadName(item);
+  document.body.appendChild(link);link.click();link.remove();toast("Download requested for your stored attachment.","success");
 }
 
 function openPublicProfile(userId,tab="posts",limit=CHANNEL_BATCH_SIZE,retainFocus=false){
@@ -2800,7 +2859,7 @@ function toggleGroupMembership(id){
 function openGroup(id){
   const group=state.groups.find(item=>item.id===id);if(!group)return;const member=hasMember()&&group.memberIds.includes(me().id);if(group.privacy==="private"&&!member){toast("This private group is available only to its members.","error");return}
   const posts=visiblePosts().filter(post=>post.groupId===id);const owner=hasMember()&&group.ownerId===me().id;
-  modal(group.name+sampleSuffix("groups",group),`<div class="section-card"><div class="small muted">${esc(group.privacy)} · ${group.memberIds.length} members</div><p>${esc(group.description)}</p><div class="card-actions">${member?`<button class="primary-btn" data-action="create-group-post" data-id="${esc(group.id)}">Create Group Post</button>`:""}${owner?`<button class="soft-btn" data-action="manage-group" data-id="${esc(group.id)}">Manage Group</button>`:member?`<button class="soft-btn" data-action="group-membership" data-id="${esc(group.id)}">Leave Group</button>`:`<button class="primary-btn" data-action="group-membership" data-id="${esc(group.id)}">Join Group</button>`}</div><div class="section-kicker" style="margin-top:14px">Members</div><div class="group-member-list">${group.memberIds.map(userId=>{const user=userById(userId);return `<div class="person-row">${avatarHTML(user,"small-avatar")}<div class="grow"><strong>${esc(user.name)}</strong><div class="tiny muted">@${esc(user.handle)}</div></div></div>`}).join("")}</div></div><div style="margin-top:14px">${posts.length?posts.map(renderPostCard).join(""):'<div class="empty">No visible group posts yet.</div>'}</div>`,"",true);hydrateAvatars($("#activeModalLayer"));hydrateMedia($("#activeModalLayer"));
+  modal(group.name+sampleSuffix("groups",group),`<div class="section-card" data-baz-readonly-media><div class="small muted">${esc(group.privacy)} · ${group.memberIds.length} members</div><p>${esc(group.description)}</p><div class="card-actions">${member?`<button class="primary-btn" data-action="create-group-post" data-id="${esc(group.id)}">Create Group Post</button>`:""}${owner?`<button class="soft-btn" data-action="manage-group" data-id="${esc(group.id)}">Manage Group</button>`:member?`<button class="soft-btn" data-action="group-membership" data-id="${esc(group.id)}">Leave Group</button>`:`<button class="primary-btn" data-action="group-membership" data-id="${esc(group.id)}">Join Group</button>`}</div><div class="section-kicker" style="margin-top:14px">Members</div><div class="group-member-list">${group.memberIds.map(userId=>{const user=userById(userId);return `<div class="person-row">${avatarHTML(user,"small-avatar")}<div class="grow"><strong>${esc(user.name)}</strong><div class="tiny muted">@${esc(user.handle)}</div></div></div>`}).join("")}</div></div><div style="margin-top:14px">${posts.length?posts.map(renderPostCard).join(""):'<div class="empty">No visible group posts yet.</div>'}</div>`,"",true);hydrateAvatars($("#activeModalLayer"));hydrateMedia($("#activeModalLayer"));
 }
 function openGroupManager(id){
   const current=requireMe();const group=state.groups.find(item=>item.id===id);if(!current||!group||group.ownerId!==current.id)return;
@@ -2827,7 +2886,7 @@ function shareEvent(id){const event=state.events.find(item=>item.id===id);if(!ev
 function editProfile(){
   const current=requireMe();if(!current)return;let pendingAvatar=null;let removeAvatar=false;
   modal("Edit Bazaar Art Profile",`<div class="form-grid"><div class="avatar-editor"><div class="avatar-preview" id="avatarEditPreview">${initials(current.name)}</div><div><div class="field"><label for="editAvatar">Profile image</label><input id="editAvatar" type="file" accept="image/*"></div><button class="soft-btn" id="removeAvatarBtn" type="button" ${current.avatarMediaId?'':'disabled'}>Remove Current Image</button></div></div><div class="form-grid two"><div class="field"><label for="editName">Display name</label><input id="editName" maxlength="80" value="${esc(current.name)}"></div><div class="field"><label for="editHandle">Handle</label><input id="editHandle" maxlength="30" value="${esc(current.handle)}"></div></div><div class="field"><label for="editNumber">Member or 333 number</label><input id="editNumber" maxlength="20" value="${esc(current.number333||"")}"></div><div class="field"><label for="editBio">Bio</label><textarea id="editBio" maxlength="320">${esc(current.bio||"")}</textarea></div><div class="form-grid two"><div class="field"><label for="editLocation">Location</label><input id="editLocation" maxlength="100" value="${esc(current.location||"")}"></div><div class="field"><label for="editWebsite">Website</label><input id="editWebsite" maxlength="240" value="${esc(current.website||"")}"></div></div><label class="form-check"><input id="editParticipation" type="checkbox" ${current.participation?'checked':''}><span>Allow posting and community participation from this local profile.</span></label><label class="form-check"><input id="editPrivateProfile" type="checkbox" ${current.privateProfile?'checked':''}><span>Private profile · only approved followers can view the full profile.</span></label></div>`,`<button class="soft-btn" data-action="close-modal">Cancel</button><button class="primary-btn" id="saveProfileBtn" type="button">Save Profile</button>`);
-  if(current.avatarMediaId)MediaDB.get(current.avatarMediaId).then(item=>{if(item?.dataUrl)$("#avatarEditPreview").innerHTML=`<img src="${esc(item.dataUrl)}" alt="">`});
+  if(current.avatarMediaId){const preview=$("#avatarEditPreview"),id=current.avatarMediaId;MediaDB.get(id).then(item=>{if(preview&&preview===$("#avatarEditPreview")&&hasMember()&&me().id===current.id&&me().avatarMediaId===id&&usableMedia(item)&&item.type.startsWith("image/"))preview.innerHTML=`<img src="${esc(item.dataUrl)}" alt="">`})}
   $("#editAvatar").onchange=async event=>{const file=event.target.files?.[0];if(!file)return;if(!file.type.startsWith("image/"))return toast("Choose an image file.","error");if(file.size>12*1024*1024)return toast("Profile images must be 12 MB or smaller.","error");try{const dataUrl=file.type==="image/gif"?await fileToDataUrl(file):await downscaleImage(file,900,.88);pendingAvatar={id:uid("m"),type:file.type,name:file.name,dataUrl,createdAt:now()};removeAvatar=false;$("#avatarEditPreview").innerHTML=`<img src="${esc(dataUrl)}" alt="">`}catch{toast("The profile image could not be prepared.","error")}};
   $("#removeAvatarBtn").onclick=()=>{removeAvatar=true;pendingAvatar=null;$("#avatarEditPreview").textContent=initials($("#editName").value||current.name)};
   $("#saveProfileBtn").onclick=async()=>{
@@ -2995,7 +3054,7 @@ function handleAction(action,element){
     "channel-tab":()=>openPublicProfile(element.dataset.userId,element.dataset.tab,CHANNEL_BATCH_SIZE,true),"channel-more":()=>openPublicProfile(element.dataset.userId,element.dataset.tab,Number(element.dataset.limit),"more"),
     "reel-next":()=>changeReel(1),"reel-previous":()=>changeReel(-1),"reel-filter":()=>changeReelFilter(element.dataset.filter),
     "close-modal":()=>closeModal(),"create-profile":()=>openFirstRunProfile(),"create-post":()=>openComposer(element.dataset.kind||"post"),"create-story":()=>openCreateStory(),"open-story":()=>openStory(id),"delete-story":()=>deleteStory(id),
-    "feed-filter":()=>{state.feedFilter=element.dataset.filter||"all";persist();renderView()},"quick-like":()=>{const post=postById(id);const active=(post?.reactions?.like||[]).includes(me().id);react(id,active?"":"like")},"reaction":()=>react(id,element.dataset.reaction),"comments":()=>{if(requireMe())openComments(id)},"share":()=>sharePost(id),"save-post":()=>toggleSave(id),"open-media":()=>openMedia(element.dataset.mediaId),"open-profile":()=>openPublicProfile(element.dataset.userId),"follow":()=>toggleFollow(element.dataset.userId),
+    "feed-filter":()=>{state.feedFilter=element.dataset.filter||"all";persist();renderView()},"quick-like":()=>{const post=postById(id);const active=(post?.reactions?.like||[]).includes(me().id);react(id,active?"":"like")},"reaction":()=>react(id,element.dataset.reaction),"comments":()=>{if(requireMe())openComments(id)},"share":()=>sharePost(id),"save-post":()=>toggleSave(id),"open-media":()=>openMedia(element.dataset.mediaId,element.closest("[data-post-id]")?.dataset.postId),"download-own-media":()=>downloadOwnMedia(id,element.dataset.sourcePost),"open-profile":()=>openPublicProfile(element.dataset.userId),"follow":()=>toggleFollow(element.dataset.userId),
     "post-menu":()=>openPostMenu(id),"edit-post":()=>openEditPost(id),"hide-post":()=>hidePost(id),"mute-user":()=>muteUser(element.dataset.userId),"block-user":()=>blockUser(element.dataset.userId),"report-post":()=>openReportPost(id),"delete-post":()=>deletePost(id),"delete-comment":()=>deleteComment(element.dataset.postId,id),
     "search-focus":()=>matchMedia("(max-width: 680px)").matches?openSearchDialog():$("#globalSearch").focus(),"search-tag":()=>{$("#globalSearch").value="#"+element.dataset.tag;updateSearchClear();setView("discover")},
     "create-group":()=>openCreateGroup(),"group-membership":()=>toggleGroupMembership(id),"group-feed":()=>openGroup(id),"manage-group":()=>openGroupManager(id),"create-group-post":()=>{closeModal();openComposer("post",{audience:"group",groupId:id})},"remove-group-member":()=>removeGroupMember(element.dataset.groupId,element.dataset.userId),"delete-group":()=>deleteGroup(id),
@@ -3552,7 +3611,8 @@ window.addEventListener("storage",event=>{
       else{pendingFeedUpdateIds.clear();pendingFeedViewerId=state.currentUserId}
       // An open form may hold references to records from the previous snapshot.
       // Do not allow that form to overwrite (or claim to edit) newer records.
-      if($("#activeModalLayer")){
+      if($("#activeModalLayer")?.querySelector?.("[data-baz-readonly-media]"))closeModal();
+      else if($("#activeModalLayer")){
         workspaceWriteBlocked=true;
         showWorkspaceWarning("The workspace changed while a dialog was open. Editing is paused. Copy unsaved text before reloading.");
       }

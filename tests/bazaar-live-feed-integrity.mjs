@@ -11,12 +11,13 @@ assert.equal([...script.matchAll(/window\.addEventListener\(["']storage["']/g)].
 assert.equal([...script.matchAll(/function renderHome\(/g)].length,1);
 assert.equal([...script.matchAll(/function renderRightRail\(/g)].length,1);
 const instrumented=script.slice(0,boot)+`
-  const actualHome=renderHome,actualRail=renderRightRail,actualView=renderView;
-  closeModal=updateProfileChip=updateBadges=applySettings=()=>{};
+  const actualHome=renderHome,actualRail=renderRightRail,actualView=renderView,actualHydrateMedia=hydrateMedia,actualHydrateAvatars=hydrateAvatars;
+  closeModal=()=>{closed.count++;resetMediaDraft()};updateProfileChip=updateBadges=applySettings=()=>{};
+  modal=(...args)=>modals.push(args);
   hydrateAvatars=()=>{};hydrateMedia=()=>{};
   renderView=()=>{renders.view++};renderRightRail=()=>{renders.rail++};
   toast=(message,kind)=>messages.push({message,kind});
-  globalThis.fixture={state:()=>state,seedState,normalizeState,currentFeedPosts,liveConnectionState,renderLiveFeedNotice,recordLocalFeedUpdates,pruneFeedNotice,isSample,renderPostCard,renderPersonCard,renderDiscoverTile,renderReel,renderProfile,renderPublicChannel,channelPosts,renderReels,currentReels,changeReel,changeReelFilter,renderEventCard,actualHome,actualRail,actualView,pauseReelPlayback,refreshLocalFeedIndicators,shareData,copyText,handleAction,acceptWorkspaceSnapshot};
+  globalThis.fixture={state:()=>state,seedState,normalizeState,currentFeedPosts,liveConnectionState,renderLiveFeedNotice,recordLocalFeedUpdates,pruneFeedNotice,isSample,renderPostCard,renderPersonCard,renderDiscoverTile,renderReel,renderProfile,renderPublicChannel,channelPosts,renderReels,currentReels,changeReel,changeReelFilter,renderEventCard,actualHome,actualRail,actualView,actualHydrateMedia,actualHydrateAvatars,canViewPostMedia,canViewStoryMedia,canDownloadPostMedia,canViewMediaInNode,openMedia,downloadOwnMedia,mediaDownloadName,MediaDB,resetMediaDraft,pauseReelPlayback,refreshLocalFeedIndicators,shareData,copyText,handleAction,acceptWorkspaceSnapshot};
 })();`;
 const key="bazaar_live_frontend_v1",now=Date.now();
 const members=[
@@ -31,17 +32,17 @@ const post=(id,authorId="friend",audience="public",fields={})=>({id,authorId,aud
 const base={currentUserId:"artist",users:members,posts:[post("original")],stories:[],groups:[],events:[],blockedUserIds:["blocked"],mutedUserIds:["muted"],settings:{backendUrl:"https://example.invalid",backendStatus:"online"},activeView:"home",feedFilter:"all"};
 function fixture(raw=base){
   const data=new Map([[key,JSON.stringify(raw)]]),messages=[],renders={view:0,rail:0},listeners={},docListeners={},nodes=new Map(),dots=[{className:""}],labels=[{textContent:""}],details=[{textContent:""}],times=[{dataset:{relativeTime:String(now-60000)}}];
-  let pauseCount=0;const reelVideos=[];
+  let pauseCount=0;const reelVideos=[],modals=[],downloads=[],closed={count:0};
   const nav={onLine:true,clipboard:{writeText:async()=>{throw Error("denied")}}};
-  const document={visibilityState:"visible",querySelector:sel=>sel==="#activeModalLayer"?null:nodes.get(sel)||null,
+  const document={visibilityState:"visible",querySelector:sel=>nodes.get(sel)||null,
     querySelectorAll:sel=>({".baz-reel-view video":reelVideos,"[data-local-feed-dot]":dots,"[data-local-feed-label]":labels,"[data-local-feed-detail]":details,"[data-relative-time]":times}[sel]||[]),
     addEventListener:(name,fn)=>(docListeners[name]??=[]).push(fn),
-    createElement:()=>({style:{},select(){},remove(){}}),body:{appendChild(){}},execCommand:()=>false};
+    createElement:tag=>({style:{},select(){},remove(){},click(){if(tag==="a")downloads.push({href:this.href,name:this.download})}}),body:{appendChild(){}},execCommand:()=>false};
   nodes.set("#viewRoot",{innerHTML:""});nodes.set("#rightRail",{innerHTML:""});nodes.set("#workspaceStorageWarning",{hidden:true});
-  const context=vm.createContext({messages,renders,console,URL,navigator:nav,document,window:{addEventListener:(name,fn)=>(listeners[name]??=[]).push(fn),scrollTo(){}},
+  const context=vm.createContext({messages,renders,modals,closed,console,URL,navigator:nav,document,window:{addEventListener:(name,fn)=>(listeners[name]??=[]).push(fn),scrollTo(){}},
     matchMedia:()=>({matches:true}),localStorage:{getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)},setTimeout(){},setInterval(){},confirm:()=>true});
   vm.runInContext(instrumented,context);
-  return {api:context.fixture,nav,messages,renders,nodes,dots,labels,details,times,
+  return {api:context.fixture,nav,messages,renders,nodes,dots,labels,details,times,modals,downloads,closed,
     addReelVideo:()=>reelVideos.push({pause(){pauseCount++}}),pauseCount:()=>pauseCount,
     update:value=>{const serialized=JSON.stringify(value);data.set(key,serialized);for(const fn of listeners.storage)fn({key,newValue:serialized})},
     event:name=>{for(const fn of listeners[name]||[])fn({})},
@@ -200,5 +201,74 @@ function fixture(raw=base){
   f.update({...base,users:people,posts,currentUserId:null});
   html=api.renderPublicChannel(api.state().users.find(u=>u.id==="friend"));
   assert.match(html,/This profile is private/);assert.doesNotMatch(html,/Approved creator|friend-item|fixture-number/);
+}
+{
+  const people=members.map(user=>({...user,...(user.id==="other"?{privateProfile:true,avatarMediaId:"private-avatar"}:{})}));
+  const attachment=id=>({id,type:"image/png"});
+  const data={...base,users:people,groups:[{id:"joined",memberIds:["artist","friend"]}],posts:[
+    post("own","artist","private",{media:[attachment("own-media")]}),
+    post("public","friend","public",{media:[attachment("shared")]}),
+    post("private","other","private",{media:[attachment("shared"),attachment("restricted")]}),
+    post("following","friend","followers",{media:[attachment("follower-media")]}),
+    post("group","friend","group",{groupId:"joined",media:[attachment("group-media")]}),
+    post("hidden","friend","public",{hiddenBy:["artist"],media:[attachment("hidden-media")]}),
+    post("blocked","blocked","public",{media:[attachment("blocked-media")]}),
+  ],stories:[
+    {id:"active",userId:"friend",expiresAt:now+100000,items:[{mediaId:"story-media"}]},
+    {id:"private-story",userId:"other",expiresAt:now+100000,items:[{mediaId:"private-story-media"}]},
+    {id:"expired",userId:"friend",expiresAt:now-1000,items:[{mediaId:"expired-media"}]}
+  ]};
+  const f=fixture(data),api=f.api,media={id:"own-media",type:"image/heic",name:"portrait.heic",dataUrl:"data:image/jpeg;base64,AA=="};
+  assert.equal(api.canViewPostMedia("own","own-media"),true);
+  assert.equal(api.canViewPostMedia("public","shared"),true);
+  assert.equal(api.canViewPostMedia("private","shared"),false,"A shared attachment id must not bypass the exact post");
+  assert.equal(api.canViewPostMedia("public","restricted"),false);
+  assert.equal(api.canViewPostMedia("following","follower-media"),true);
+  assert.equal(api.canViewPostMedia("group","group-media"),true);
+  assert.equal(api.canViewPostMedia("hidden","hidden-media"),false);
+  assert.equal(api.canViewPostMedia("blocked","blocked-media"),false);
+  assert.equal(api.canViewStoryMedia("active","story-media"),true);
+  assert.equal(api.canViewStoryMedia("private-story","private-story-media"),false);
+  assert.equal(api.canViewStoryMedia("expired","expired-media"),false);
+  let reads=0;api.MediaDB.get=async()=>{reads++;return media};
+  await api.openMedia("shared","private");assert.equal(reads,0);
+  await api.downloadOwnMedia("shared","public");assert.equal(reads,0);
+  await api.openMedia("own-media","own");
+  assert.equal(f.modals.length,1);assert.match(f.modals[0][2],/Download my attachment/);
+  await api.downloadOwnMedia("own-media","own");
+  assert.equal(f.downloads.length,1);assert.equal(f.downloads[0].name,"portrait.jpg");
+  assert.equal(api.mediaDownloadName({...media,name:"../folder\\image.heic"}),"_folder_image.jpg");
+  // Exercise the real hydration path with a post-bound placeholder.
+  const makeNode=(postId,mediaId)=>({dataset:{mediaId},tagName:"BUTTON",isConnected:true,children:[],querySelector:()=>null,closest:selector=>selector==="[data-post-id]"?{dataset:{postId}}:null,replaceChildren(...children){this.children=children}});
+  const allowed=makeNode("own","own-media"),denied=makeNode("private","shared");
+  await api.actualHydrateMedia({querySelectorAll:()=>[allowed,denied]});
+  assert.equal(allowed.children.length,1);assert.equal(denied.children.length,0);assert.match(denied.textContent,/not available/);
+  let finish;api.MediaDB.get=()=>new Promise(resolve=>{finish=resolve});
+  const stale=api.openMedia("own-media","own");
+  f.update({...data,currentUserId:null});
+  finish(media);await stale;
+  assert.equal(f.modals.length,1,"Old asynchronous reads cannot open another profile's media");
+  assert.equal(api.canViewPostMedia("own","own-media"),false);
+  assert.equal(api.canViewPostMedia("following","follower-media"),false);
+  assert.equal(api.canViewPostMedia("group","group-media"),false);
+  assert.equal(api.canViewPostMedia("public","shared"),true);
+  assert.equal(api.canViewStoryMedia("private-story","private-story-media"),false);
+  f.update(data);
+  let finishDownload;api.MediaDB.get=()=>new Promise(resolve=>{finishDownload=resolve});
+  const delayedDownload=api.downloadOwnMedia("own-media","own");
+  api.resetMediaDraft();finishDownload(media);await delayedDownload;
+  assert.equal(f.downloads.length,1,"Closing the dialog cancels a pending download");
+  let finishHydrate;api.MediaDB.get=()=>new Promise(resolve=>{finishHydrate=resolve});
+  const delayedNode=makeNode("own","own-media");
+  const hydration=api.actualHydrateMedia({querySelectorAll:()=>[delayedNode]});
+  f.update({...data,currentUserId:null});
+  finishHydrate(media);await hydration;
+  assert.equal(delayedNode.children.length,0);
+  let avatarReads=0;api.MediaDB.get=async()=>{avatarReads++;return media};
+  const avatarNode={dataset:{avatarUser:"other"},isConnected:true,replaceChildren(){assert.fail("Private avatar must not be hydrated")}};
+  await api.actualHydrateAvatars({querySelectorAll:()=>[avatarNode]});
+  assert.equal(avatarReads,0);
+  f.nodes.set("#activeModalLayer",{querySelector:selector=>selector==="[data-baz-readonly-media]"?{}:null});
+  f.update(data);assert.equal(f.closed.count,1,"Read-only media dialog closes on snapshot change");
 }
 console.log("BAZAAR_LIVE_FEED_INTEGRITY=PASS");
