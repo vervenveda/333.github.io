@@ -16,7 +16,7 @@ const instrumented=script.slice(0,boot)+`
   hydrateAvatars=()=>{};hydrateMedia=()=>{};
   renderView=()=>{renders.view++};renderRightRail=()=>{renders.rail++};
   toast=(message,kind)=>messages.push({message,kind});
-  globalThis.fixture={state:()=>state,seedState,normalizeState,currentFeedPosts,liveConnectionState,renderLiveFeedNotice,recordLocalFeedUpdates,pruneFeedNotice,isSample,renderPostCard,renderPersonCard,renderDiscoverTile,renderReel,renderReels,currentReels,changeReel,changeReelFilter,renderEventCard,actualHome,actualRail,actualView,pauseReelPlayback,refreshLocalFeedIndicators,shareData,copyText,handleAction,acceptWorkspaceSnapshot};
+  globalThis.fixture={state:()=>state,seedState,normalizeState,currentFeedPosts,liveConnectionState,renderLiveFeedNotice,recordLocalFeedUpdates,pruneFeedNotice,isSample,renderPostCard,renderPersonCard,renderDiscoverTile,renderReel,renderProfile,renderPublicChannel,channelPosts,renderReels,currentReels,changeReel,changeReelFilter,renderEventCard,actualHome,actualRail,actualView,pauseReelPlayback,refreshLocalFeedIndicators,shareData,copyText,handleAction,acceptWorkspaceSnapshot};
 })();`;
 const key="bazaar_live_frontend_v1",now=Date.now();
 const members=[
@@ -146,5 +146,59 @@ function fixture(raw=base){
   f.document.visibilityState="hidden";
   f.docEvent("visibilitychange");
   assert.equal(f.pauseCount(),4);
+}
+{
+  const people=members.map(user=>({...user,
+    ...(user.id==="friend"?{privateProfile:true,bio:"Approved creator biography",website:"https://example.invalid/creator",number333:"fixture-number"}:{}),
+    ...(user.id==="other"?{privateProfile:true,bio:"Never expose this biography",website:"https://example.invalid/restricted",number333:"restricted-number"}:{})
+  }));
+  const posts=[
+    post("artist-private","artist","private"),
+    post("artist-reel","artist","public",{type:"reel"}),
+    post("artist-video","artist","public",{media:[{id:"clip",type:"video/mp4"}]}),
+    post("artist-photo","artist","public",{media:[{id:"photo",type:"image/png"}]}),
+    post("friend-followers","friend","followers",{savedBy:["artist"]}),
+    post("friend-private","friend","private",{savedBy:["artist"]}),
+    post("friend-hidden","friend","public",{hiddenBy:["artist"]}),
+    post("friend-group","friend","group",{groupId:"unknown"}),
+    post("other-public","other","public"),
+    post("blocked-saved","blocked","public",{savedBy:["artist"]}),
+    ...Array.from({length:14},(_,i)=>post("friend-item-"+i,"friend","public",{createdAt:now-i-1000}))
+  ];
+  const f=fixture({...base,users:people,posts,profileTab:"media"}),api=f.api;
+  const artist=api.state().users.find(u=>u.id==="artist");
+  const friend=api.state().users.find(u=>u.id==="friend");
+  const other=api.state().users.find(u=>u.id==="other");
+  const ids=(user,tab,owner)=>Array.from(api.channelPosts(user,tab,owner),p=>p.id);
+  assert.deepEqual(ids(artist,"reels",true),["artist-reel","artist-video"]);
+  assert.deepEqual(ids(artist,"media",true),["artist-video","artist-photo"]);
+  assert.deepEqual(ids(artist,"saved",true),["friend-followers"]);
+  assert.deepEqual(ids(artist,"saved",false),[]);
+  assert.deepEqual(ids(friend,"saved",true),[]);
+  assert.deepEqual(ids(other,"posts",false),[]);
+  assert.deepEqual(ids(friend,"posts",false).slice(0,1),["friend-followers"]);
+  let html=api.renderProfile();
+  api.state().activeView="profile";
+  assert.doesNotThrow(()=>api.actualView());
+  assert.match(f.nodes.get("#viewRoot").innerHTML,/Your creator channel/);
+  assert.match(html,/Your creator channel/);assert.match(html,/data-tab="media"/);
+  assert.match(html,/data-post-id="artist-video"/);assert.doesNotMatch(html,/data-post-id="artist-private"/);
+  api.handleAction("profile-tab",{dataset:{tab:"saved"}});html=api.renderProfile();
+  assert.match(html,/only in your local collection/);assert.match(html,/data-post-id="friend-followers"/);
+  assert.doesNotMatch(html,/friend-private|blocked-saved/);
+  html=api.renderPublicChannel(friend);
+  assert.match(html,/Approved creator biography/);assert.match(html,/Show more/);assert.match(html,/12 of 15 posts/);
+  assert.doesNotMatch(html,/data-tab="saved"|friend-private|friend-hidden|friend-group/);
+  html=api.renderPublicChannel(friend,"posts",24);
+  assert.match(html,/15 of 15 posts/);assert.doesNotMatch(html,/Show more/);
+  assert.match(html,/data-post-id="friend-item-13"/);
+  html=api.renderPublicChannel(other);
+  assert.match(html,/This profile is private/);assert.doesNotMatch(html,/Never expose|restricted-number|example.invalid\/restricted|other-public|Channel content/);
+  assert.equal(api.renderPublicChannel(api.state().users.find(u=>u.id==="blocked")),"");
+  html=api.renderPublicChannel(friend,"saved");
+  assert.doesNotMatch(html,/data-tab="saved"|only in your local collection/);
+  f.update({...base,users:people,posts,currentUserId:null});
+  html=api.renderPublicChannel(api.state().users.find(u=>u.id==="friend"));
+  assert.match(html,/This profile is private/);assert.doesNotMatch(html,/Approved creator|friend-item|fixture-number/);
 }
 console.log("BAZAAR_LIVE_FEED_INTEGRITY=PASS");

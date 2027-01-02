@@ -1564,6 +1564,25 @@ button :is(strong,b),[role="button"] :is(strong,b),.vnv-live-dock :is(strong,b){
 .baz-reel-view .reel-action[aria-pressed="true"]{border:2px solid var(--accent)}
 @media(max-width:680px){.baz-reel-view .reel-media{max-height:58vh}.baz-reel-view .reel-info{padding:12px}.baz-reel-view .reel-actions{padding:0 10px 12px;gap:5px}}
 @media(prefers-reduced-motion:reduce){.baz-reel-view *{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
+
+/* Creator channel: shared header and content filters, scoped to profile views. */
+.baz-channel{min-width:0}
+.baz-channel .profile-cover{height:clamp(90px,22vw,160px);border-radius:7px}
+.baz-channel .profile-header{border-radius:7px;margin-top:-24px;padding:16px}
+.baz-channel .profile-top{align-items:center;flex-wrap:wrap}
+.baz-channel .profile-actions{margin-left:auto;flex-wrap:wrap;gap:7px}
+.baz-channel .profile-bio,.baz-channel .profile-handle,.baz-channel .profile-header a{overflow-wrap:anywhere}
+.baz-channel .channel-meta{color:var(--muted);font-size:1rem;margin:4px 0 10px}
+.baz-channel .profile-stats{gap:10px 16px;margin-top:12px;font-size:1rem}
+.baz-channel .profile-stats button{min-height:36px}
+.baz-channel .channel-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:14px}
+.baz-channel .channel-controls button{min-height:44px;border-radius:7px;font-size:1rem}
+.baz-channel .profile-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;overflow:visible;margin:14px 0 10px}
+.baz-channel .profile-tabs.owner-tabs{grid-template-columns:repeat(4,minmax(0,1fr))}
+.baz-channel .profile-tab{border-radius:7px;min-height:44px;min-width:0;font-size:1rem;padding:8px 4px;white-space:normal}
+.baz-channel .channel-count{margin:0 0 12px;font-size:1rem;color:var(--muted)}
+.baz-channel .channel-more{display:block;width:100%;min-height:44px;margin-top:12px;border-radius:7px;font-size:1rem}
+@media(max-width:480px){.baz-channel .profile-header{padding:12px}.baz-channel .profile-actions{margin-left:0;width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.baz-channel .profile-actions button{min-height:44px}.baz-channel .profile-tabs.owner-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
 </head>
 <body>
@@ -1789,7 +1808,7 @@ function normalizeState(raw){
   normalized.currentUserId=userIds.has(normalized.currentUserId)?normalized.currentUserId:null;
   normalized.activeView=VIEWS[normalized.activeView]?normalized.activeView:"home";
   normalized.feedFilter=["all","following","art"].includes(normalized.feedFilter)?normalized.feedFilter:"all";
-  normalized.profileTab=["posts","reels","saved"].includes(normalized.profileTab)?normalized.profileTab:"posts";
+  normalized.profileTab=["posts","reels","media","saved"].includes(normalized.profileTab)?normalized.profileTab:"posts";
   // Imported settings cannot establish a verified network connection.
   normalized.settings.backendStatus="disconnected";
   return normalized;
@@ -2386,12 +2405,50 @@ function renderSaved(){
   const posts=visiblePosts().filter(p=>p.savedBy?.includes(me().id));
   return `<div class="section-head"><h2>Saved posts</h2></div>${posts.length?posts.map(renderPostCard).join(''):`<div class="empty">Save posts to build your private inspiration collection.</div>`}`;
 }
+const CHANNEL_BATCH_SIZE=12;
+const CHANNEL_TABS=[["posts","Posts"],["reels","Reels"],["media","Media"]];
+function channelPosts(user,tab="posts",ownerDashboard=false){
+  if(!user||user.id==="unknown"||isBlocked(user.id)||!canViewPrivateProfile(user))return [];
+  const own=hasMember()&&me().id===user.id;
+  if(tab==="saved")return ownerDashboard&&own?visiblePosts().filter(post=>post.savedBy?.includes(user.id)):[];
+  const posts=visiblePosts().filter(post=>post.authorId===user.id);
+  if(tab==="reels")return posts.filter(post=>post.type==="reel"||post.media?.some(item=>safeText(item.type).startsWith("video/")));
+  if(tab==="media")return posts.filter(post=>post.media?.length>0);
+  return tab==="posts"?posts:[];
+}
+function renderChannelTabs(user,tab,ownerDashboard){
+  const tabs=ownerDashboard?[...CHANNEL_TABS,["saved","Saved"]]:CHANNEL_TABS;
+  return `<div class="profile-tabs ${ownerDashboard?"owner-tabs":""}" role="group" aria-label="Channel content">${tabs.map(([key,label])=>`<button type="button" class="profile-tab ${tab===key?"active":""}" aria-pressed="${tab===key}" data-action="${ownerDashboard?"profile-tab":"channel-tab"}" data-tab="${key}" data-user-id="${esc(user.id)}">${label}</button>`).join("")}</div>`;
+}
+function renderChannelContent(user,tab,ownerDashboard,limit){
+  const posts=channelPosts(user,tab,ownerDashboard);
+  const count=ownerDashboard?posts.length:Math.min(posts.length,Math.max(CHANNEL_BATCH_SIZE,Number.isSafeInteger(limit)?limit:CHANNEL_BATCH_SIZE));
+  const label=tab==="saved"?"saved posts (only in your local collection)":tab==="reels"?"reels":tab==="media"?"posts with media":"posts";
+  return renderChannelTabs(user,tab,ownerDashboard)+`<p class="channel-count" role="status">${count} of ${posts.length} ${label}</p>`+
+    (count?posts.slice(0,count).map(renderPostCard).join(""):`<div class="empty">${tab==="saved"?"Save posts to collect inspiration privately on this device.":"No visible content in this section yet."}</div>`)+
+    (count<posts.length?`<button type="button" class="soft-btn channel-more" data-action="channel-more" data-user-id="${esc(user.id)}" data-tab="${esc(tab)}" data-limit="${count+CHANNEL_BATCH_SIZE}">Show more</button>`:"");
+}
+function renderChannelHeader(user,ownerDashboard=false){
+  const current=hasMember()?me():null,own=current?.id===user.id;
+  const following=Boolean(current?.following?.includes(user.id)),requested=Boolean(current&&pendingFollowRequest(current.id,user.id));
+  const allowed=canViewPrivateProfile(user),website=allowed?validHttpUrl(user.website):"";
+  return `<div class="profile-cover" aria-hidden="true"></div><section class="profile-header"><div class="profile-top">${avatarHTML(user,"large")}${ownerDashboard?`<div class="profile-actions"><button type="button" class="soft-btn" data-action="edit-profile">Edit profile</button><button type="button" class="soft-btn" data-action="profile-menu">Settings</button></div>`:""}</div>
+    <h2>${esc(user.name)}${isSample("users",user)?' <span class="badge">Sample profile</span>':""}</h2>
+    <div class="profile-handle">@${esc(user.handle)}${allowed&&user.number333?` · ${esc(user.number333)}`:""}</div>
+    <p class="channel-meta">Creator channel · ${esc(localRecordLabel("users",user))}${user.privateProfile?" · Private profile":""}</p>
+    ${allowed?`<div class="profile-bio">${esc(user.bio||"No biography yet.")}</div><div class="small muted">${esc(user.location||"")}${website?` <a href="${esc(website)}" target="_blank" rel="noopener noreferrer">Visit website</a>`:""}</div>
+      <div class="profile-stats"><span><strong>${channelPosts(user).length}</strong> visible posts</span><button type="button" data-action="show-followers" data-user-id="${esc(user.id)}"><strong>${user.followers?.length||0}</strong> local followers</button><button type="button" data-action="show-following" data-user-id="${esc(user.id)}"><strong>${user.following?.length||0}</strong> following</button></div>`:`<div class="profile-private-note">This profile is private. Approved followers can view the full profile and follower-only posts.</div>`}
+    ${ownerDashboard?`<div class="channel-meta">${user.participation?"Feed participation on":"Browse-only mode"}</div>${user.participation?`<div class="channel-controls"><button type="button" class="primary-btn" data-action="create-post" data-kind="post">Create post</button><button type="button" class="soft-btn" data-action="create-post" data-kind="reel">Create reel</button></div>`:""}`:!own?`<div class="channel-controls"><button type="button" class="${following?"soft-btn":"primary-btn"}" data-action="follow" data-user-id="${esc(user.id)}">${following?"Following":requested?"Request sent":user.privateProfile?"Request follow":"Follow"}</button><a class="soft-btn" href="./HOLLO_333_direct_connect_index.html">Continue in HOLLO</a></div>`:""}</section>`;
+}
+function renderPublicChannel(user,tab="posts",limit=CHANNEL_BATCH_SIZE){
+  if(!user||user.id==="unknown"||isBlocked(user.id))return "";
+  const safeTab=CHANNEL_TABS.some(([key])=>key===tab)?tab:"posts";
+  return `<section class="baz-channel" aria-label="Creator channel">${renderChannelHeader(user)}${canViewPrivateProfile(user)?renderChannelContent(user,safeTab,false,limit):""}</section>`;
+}
 function renderProfile(){
   if(!hasMember())return `<div class="empty"><div style="font-size:2.5rem">🎨</div><h2>Create or import your Bazaar Art Live profile</h2><p>Use HOLLO enrollment for a shared identity, or create a separate local art profile.</p><button class="primary-btn" data-action="create-profile">Create or Import Profile</button></div>`;
-  const user=me();let posts=visiblePosts().filter(post=>post.authorId===user.id);
-  if(state.profileTab==="reels")posts=posts.filter(post=>post.type==="reel");
-  if(state.profileTab==="saved")posts=visiblePosts().filter(post=>post.savedBy?.includes(user.id));
-  return `<div class="profile-cover"></div><section class="profile-header"><div class="profile-top">${avatarHTML(user,"large")}<div class="profile-actions"><button class="soft-btn" data-action="edit-profile">Edit profile</button><button class="soft-btn" data-action="profile-menu">Settings</button></div></div><h2>${esc(user.name)} ${isSample("users",user)?'<span class="badge">Sample profile</span>':""}</h2><div class="profile-handle">@${esc(user.handle)}${user.number333?` · ${esc(user.number333)}`:""}</div><div class="profile-bio">${esc(user.bio)}</div><div class="small muted">${esc(user.location||"")} ${user.website?`· <a href="${esc(validHttpUrl(user.website))}" target="_blank" rel="noopener noreferrer">${esc(user.website)}</a>`:""}</div><div class="profile-stats"><span><strong>${state.posts.filter(post=>post.authorId===user.id).length}</strong> posts</span><button data-action="show-followers" data-user-id="${esc(user.id)}"><strong>${user.followers.length}</strong> followers</button><button data-action="show-following" data-user-id="${esc(user.id)}"><strong>${user.following.length}</strong> following</button><span class="badge">${user.participation?"Feed participation on":"Browse-only mode"}</span>${user.privateProfile?'<span class="badge">Private profile</span>':""}</div></section><div class="profile-tabs">${[["posts","Posts"],["reels","Reels"],["saved","Saved"]].map(([key,label])=>`<button class="profile-tab ${state.profileTab===key?'active':''}" data-action="profile-tab" data-tab="${key}">${label}</button>`).join("")}</div>${posts.length?posts.map(renderPostCard).join(""):`<div class="empty">Nothing in this section yet.</div>`}`;
+  const user=me(),tab=["posts","reels","media","saved"].includes(state.profileTab)?state.profileTab:"posts";
+  return `<section class="baz-channel" aria-label="Your creator channel">${renderChannelHeader(user,true)}${renderChannelContent(user,tab,true)}</section>`;
 }
 
 let reelObserver=null;
@@ -2606,12 +2663,23 @@ function openMedia(id){
   });
 }
 
-function openPublicProfile(userId){
-  if(isBlocked(userId)){toast('This account is blocked in your local workspace.','error');return}
-  const user=userById(userId);if(user.id==="unknown")return;const current=hasMember()?me():null;const following=Boolean(current?.following?.includes(user.id));const requested=Boolean(current&&pendingFollowRequest(current.id,user.id));const allowed=canViewPrivateProfile(user);
-  const posts=allowed?visiblePosts().filter(post=>post.authorId===user.id):[];
-  modal(user.name,`<section class="profile-header" style="margin:0"><div class="profile-top">${avatarHTML(user,"large")}<div class="grow"><h2>${esc(user.name)} ${isSample("users",user)?'<span class="badge">Sample profile</span>':""}</h2><div class="profile-handle">@${esc(user.handle)}${allowed&&user.number333?` · ${esc(user.number333)}`:""}</div></div></div>${allowed?`<div class="profile-bio">${esc(user.bio||"No biography yet.")}</div><div class="small muted">${esc(user.location||"")}</div><div class="profile-stats"><span><strong>${posts.length}</strong> posts</span><button data-action="show-followers" data-user-id="${esc(user.id)}"><strong>${user.followers?.length||0}</strong> followers</button><button data-action="show-following" data-user-id="${esc(user.id)}"><strong>${user.following?.length||0}</strong> following</button></div>`:`<div class="profile-private-note">This profile is private. Approved followers can view the full profile and follower-only posts.</div>`}${user.id!==current?.id?`<div class="card-actions"><button class="${following?'soft-btn':'primary-btn'}" data-action="follow" data-user-id="${esc(user.id)}">${following?'Following':requested?'Request sent':user.privateProfile?'Request follow':'Follow'}</button><a class="soft-btn" href="./HOLLO_333_direct_connect_index.html">Continue in HOLLO</a></div>`:""}</section>${allowed?`<div style="margin-top:14px">${posts.length?posts.slice(0,4).map(renderPostCard).join(""):'<div class="empty">No visible posts yet.</div>'}</div>`:""}`,"",true);hydrateAvatars($("#activeModalLayer"));hydrateMedia($("#activeModalLayer"));
+function openPublicProfile(userId,tab="posts",limit=CHANNEL_BATCH_SIZE,retainFocus=false){
+  if(isBlocked(userId)){toast("This account is blocked in your local workspace.","error");return}
+  const user=userById(userId);if(user.id==="unknown")return;
+  const previousFocus=modalReturnFocus;
+  modal(user.name,renderPublicChannel(user,tab,limit),"",true);
+  if(retainFocus&&previousFocus)modalReturnFocus=previousFocus;
+  const layer=$("#activeModalLayer");hydrateAvatars(layer);hydrateMedia(layer);
+  if(retainFocus)setTimeout(()=>{
+    if(retainFocus==="more"){
+      const cards=layer?.querySelectorAll(".baz-channel .post-card");
+      const next=cards?.[Math.max(0,limit-CHANNEL_BATCH_SIZE)];
+      if(next){next.setAttribute("tabindex","-1");next.focus();return}
+    }
+    layer?.querySelector('.profile-tab[aria-pressed="true"]')?.focus();
+  },0);
 }
+
 function toggleFollow(userId){
   const current=requireParticipation("follow artists");if(!current||userId===current.id)return;const target=userById(userId);if(target.id==="unknown")return;
   current.following=current.following||[];target.followers=target.followers||[];const following=current.following.includes(userId);
@@ -2864,6 +2932,7 @@ function deleteNotification(id){state.notifications=state.notifications.filter(i
 function handleAction(action,element){
   const id=element.dataset.id;
   const actions={
+    "channel-tab":()=>openPublicProfile(element.dataset.userId,element.dataset.tab,CHANNEL_BATCH_SIZE,true),"channel-more":()=>openPublicProfile(element.dataset.userId,element.dataset.tab,Number(element.dataset.limit),"more"),
     "reel-next":()=>changeReel(1),"reel-previous":()=>changeReel(-1),"reel-filter":()=>changeReelFilter(element.dataset.filter),
     "close-modal":()=>closeModal(),"create-profile":()=>openFirstRunProfile(),"create-post":()=>openComposer(element.dataset.kind||"post"),"create-story":()=>openCreateStory(),"open-story":()=>openStory(id),"delete-story":()=>deleteStory(id),
     "feed-filter":()=>{state.feedFilter=element.dataset.filter||"all";persist();renderView()},"quick-like":()=>{const post=postById(id);const active=(post?.reactions?.like||[]).includes(me().id);react(id,active?"":"like")},"reaction":()=>react(id,element.dataset.reaction),"comments":()=>{if(requireMe())openComments(id)},"share":()=>sharePost(id),"save-post":()=>toggleSave(id),"open-media":()=>openMedia(element.dataset.mediaId),"open-profile":()=>openPublicProfile(element.dataset.userId),"follow":()=>toggleFollow(element.dataset.userId),
@@ -2872,7 +2941,7 @@ function handleAction(action,element){
     "create-group":()=>openCreateGroup(),"group-membership":()=>toggleGroupMembership(id),"group-feed":()=>openGroup(id),"manage-group":()=>openGroupManager(id),"create-group-post":()=>{closeModal();openComposer("post",{audience:"group",groupId:id})},"remove-group-member":()=>removeGroupMember(element.dataset.groupId,element.dataset.userId),"delete-group":()=>deleteGroup(id),
     "create-event":()=>openCreateEvent(),"open-event":()=>openEvent(id),"edit-event":()=>openCreateEvent(id),"delete-event":()=>deleteEvent(id),"rsvp":()=>toggleRsvp(id,element.dataset.status),"share-event":()=>shareEvent(id),
     "mark-all-read":()=>markAllRead(),"clear-read-notifications":()=>clearReadNotifications(),"read-notification":()=>readNotification(id),"delete-notification":()=>deleteNotification(id),"approve-follow":()=>resolveFollowRequest(id,true),"decline-follow":()=>resolveFollowRequest(id,false),
-    "edit-profile":()=>editProfile(),"profile-menu":()=>openSettings(),"profile-tab":()=>{state.profileTab=element.dataset.tab||"posts";persist();renderView()},"show-followers":()=>openPeopleList("Followers",userById(element.dataset.userId).followers||[]),"show-following":()=>openPeopleList("Following",userById(element.dataset.userId).following||[]),
+    "edit-profile":()=>editProfile(),"profile-menu":()=>openSettings(),"profile-tab":()=>{if(!["posts","reels","media","saved"].includes(element.dataset.tab))return;state.profileTab=element.dataset.tab;persist();renderView();$('.profile-tab[aria-pressed="true"]')?.focus?.()},"show-followers":()=>openPeopleList("Followers",userById(element.dataset.userId).followers||[]),"show-following":()=>openPeopleList("Following",userById(element.dataset.userId).following||[]),
     "mobile-view":()=>{closeModal();setView(element.dataset.viewTarget)},"open-moderation":()=>openModerationCenter(),"unmute-user":()=>{state.mutedUserIds=state.mutedUserIds.filter(userId=>userId!==element.dataset.userId);persist();openModerationCenter();renderRightRail()},"unblock-user":()=>{state.blockedUserIds=state.blockedUserIds.filter(userId=>userId!==element.dataset.userId);persist();openModerationCenter();renderRightRail()},"unhide-post":()=>{const post=postById(id);if(post)post.hiddenBy=(post.hiddenBy||[]).filter(userId=>userId!==me().id);persist();openModerationCenter();renderView()}
   };actions[action]?.();
 }
